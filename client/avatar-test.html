@@ -28,6 +28,7 @@
     #bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px; border-top: 1px solid rgba(255,255,255,.1); flex: none; align-items: center; }
     #bar button { border: 0; border-radius: 14px; padding: 8px 12px; font: inherit; font-size: 13px; font-weight: 800; background: rgba(255,255,255,.14); color: var(--text); }
     #save { background: var(--on) !important; color: #2b1b3d !important; }
+    #useGame { background: #2e9e5b !important; color: #fff !important; }
     #save:disabled { opacity: .45; }
     #prem { font-size: 12px; padding: 6px 12px; background: rgba(255, 200, 87, .16); color: var(--on); flex: none; }
     #json { width: 100%; height: 40px; font-size: 11px; box-sizing: border-box; }
@@ -45,6 +46,7 @@
       <div id="panel"></div>
       <div id="bar">
         <button id="rand">🎲 Random</button><button id="reset">Reset</button><button id="save">Save</button>
+        <button id="useGame" hidden>✅ Use in game</button><button id="classic" hidden>Back to classic</button><button id="closeGame" hidden>✕ Close</button>
         <label class="own"><input type="checkbox" id="owned" /> Own premium (test)</label>
         <details style="width:100%"><summary class="note">Settings text (copy / paste)</summary>
           <textarea id="json" placeholder="Saved settings appear here. Paste settings and press Load to try them."></textarea>

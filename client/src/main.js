@@ -18,6 +18,7 @@ import { initLove } from './loveUi.js';
 import { initParty } from './partyUi.js';
 import { initRec } from './recUi.js';
 import { initHouse } from './houseUi.js';
+import { heightAt, LEVEL_H } from './houseBuild.js';
 import { initRealMap } from './realMapUi.js';
 import './landscape.css';
 import { initOrientation } from './orientation.js';
@@ -30,6 +31,8 @@ import { initSocial } from './socialUi.js';
 import { loadModel, whenModelReady, attachModel, animateModel, applyLook, detachModel } from './model.js';
 import { decodeLook2, DEFAULT_LOOK2 } from './person2.js';
 import { openCreator } from './creator.js';
+import { initAra, araData, syncAra, animateAra } from './araAvatar.js';
+import { openVip, finishPayment } from './vipUi.js';
 import { loadNpc } from './npc.js';
 import { initRadio } from './radio.js';
 import { initLaptops } from './laptopUi.js';
@@ -281,6 +284,7 @@ let roomInfoNow = null;
 function buildRoom(info) {
   setFpv(false);
   roomInfoNow = info;
+  houseCamY = 0; floor.constant = 0;
   snapCam = true;
   $('fpvBtn').hidden = Boolean(info.city || info.district);
   if (ground) scene.remove(ground);
@@ -497,12 +501,14 @@ socket.on('state', ({ room, players, cars, lvl, cops, ph }) => {
       avatars.set(p.id, a);
       const grp = a.group; const bd = p.b ? 'woman' : 'man'; const v2 = p.v2 ? decodeLook2(p.v2) : null; whenModelReady(() => attachModel(grp, bd, v2));
     }
-    a.target.set(p.x, 0, p.z);
+    a.lv = p.lv ? 1 : 0;
+    a.target.set(p.x, roomInfoNow && roomInfoNow.house ? heightAt(roomInfoNow.house, a.lv, p.x, p.z) : 0, p.z);
     const v2 = p.v2 ? decodeLook2(p.v2) : null;
     if (p.id === myId && v2) { myLook = v2; setPicGender(v2.g); }
     { const bd = p.b ? 'woman' : 'man'; const gm = a.group.userData.model; if (gm && (gm.body !== bd || (v2 && (!gm.p2 || gm.p2.g !== v2.g)) || (!v2 && gm.p2))) attachModel(a.group, bd, v2); }
     applyLook(a.group, v2 ? { v2 } : { eyes: p.e || 'brown', skin: p.s || 0, hair: p.h || 'brown', style: p.y || 'original', face: p.f });
     a.group.userData.baseColor = p.color;
+    syncAra(a.group, p.id, p.ar);
     setVip(a.group, p.vp || 0);
     dressAvatar(a.group, p.look, fashionCat);
     a.working = Boolean(p.work);
@@ -566,7 +572,7 @@ loadModel();
 loadNpc();
 loadCar('police'); loadCar('taxi');
 if (location.search.includes('dumpSolids')) window.__interior = interior;
-if (location.search.includes('debug')) { window.__socket = socket; window.__realStats = () => (street && street.realStats ? street.realStats() : null); window.__three = { scene, camera, controls, renderer }; }
+if (location.search.includes('debug')) { window.__socket = socket; window.__realStats = () => (street && street.realStats ? street.realStats() : null); window.__avatars = avatars; window.__three = { scene, camera, controls, renderer }; }
 
 // ---------- Police cars ----------
 const copCars = [];
@@ -809,7 +815,9 @@ function renderMap() {
   }
 }
 
+let payChecked = false;
 socket.on('me', (m) => {
+  if (!payChecked) { payChecked = true; finishPayment({ server: SERVER, getToken: () => token, say: (t) => notice(t) }); }
   updateDrive(m);
   updateNeeds(m);
   updateJob(m);
@@ -954,6 +962,29 @@ async function callApi(path, body) {
 // The character is made in the editor: when creating an account, and later from the Look panel.
 let myLook = null;   // the new-generation look (set from the snapshot once chosen)
 // Editing later: the body (man or woman) is locked, because it was chosen when the account was made.
+// The 3D character creator is the avatar page, shown over the game. The game (not the page) sends the choice to the server.
+initAra((id) => socket.emit('araGet', id));
+socket.on('araData', (d) => { if (d && typeof d.id === 'string') araData(d.id, d.v, d.p); });
+{
+  let frame = null;
+  const closeFrame = () => { if (frame) { frame.remove(); frame = null; } };
+  const open3d = () => {
+    if (frame) return;
+    frame = document.createElement('iframe'); frame.src = '/avatar-test.html?game=1';
+    frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:99999;background:#2b1b3d';
+    document.body.appendChild(frame);
+  };
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !e.data) return;
+    if (e.data.type === 'ara-save') socket.emit('setAra', e.data.params);
+    else if (e.data.type === 'ara-classic') socket.emit('setAra', null);
+    else if (e.data.type === 'ara-close') closeFrame();
+  });
+  const b = document.createElement('button'); b.id = 'ara3dBtn'; b.className = 'mini'; b.type = 'button'; b.textContent = '🧑‍🎨 3D character (new)';
+  $('lookEdit').after(b); b.addEventListener('click', open3d);
+  const v = document.createElement('button'); v.id = 'vipBtn'; v.className = 'mini'; v.type = 'button'; v.textContent = '⭐ VIP';
+  b.after(v); v.addEventListener('click', () => openVip({ server: SERVER, getToken: () => token, getEmail: () => { const t = $('mailNow') ? $('mailNow').textContent : ''; return /@/.test(t) ? t : ''; } }));
+}
 $('lookEdit').addEventListener('click', () => openCreator({
   title: 'Edit your character', initial: myLook, lockBody: true,
   onSave: (l) => { myLook = l; socket.emit('setLook2', l); },
@@ -1311,6 +1342,7 @@ window.addEventListener('pointercancel', endLook);
 // The street is long, so the camera follows you along it. Rooms stay centered.
 // Your home is shown as a cut-away room from a fixed angle. One tap on the rotate button turns it a quarter.
 let homeSpin = null;
+let houseCamY = 0;   // how far the camera has been lifted for an upper floor
 const inHomeView = () => Boolean(roomInfoNow && !roomInfoNow.city && (roomInfoNow.id === 'home' || roomInfoNow.id === 'friendhome'));
 window.addEventListener('adulthood-rotate', () => {
   if (!inHomeView() || homeSpin) return;
@@ -1321,6 +1353,15 @@ function followMe(dt) {
   const f = 1 - Math.exp(-dt * 8); // same feel at any frame rate
   const me = avatars.get(myId);
   if (!roomInfoNow) return;
+  // A house with an upper floor: show only the floor you are on, lift the camera with you, and tap on that floor.
+  if (roomInfoNow.house && me) interior.houseCut(camera.position.x, camera.position.z, me.group.position.x, me.group.position.z);
+  if (roomInfoNow.house && roomInfoNow.house.st) {
+    const want = me && me.lv ? LEVEL_H : 0;
+    interior.houseLevel(me && me.lv ? 1 : 0);
+    const dy = (want - houseCamY) * Math.min(1, dt * 4);
+    if (Math.abs(dy) > 0.0005) { houseCamY += dy; camera.position.y += dy; controls.target.y += dy; }
+    floor.constant = -houseCamY;
+  } else if (houseCamY !== 0) { camera.position.y -= houseCamY; controls.target.y -= houseCamY; houseCamY = 0; floor.constant = 0; }
   controls.enableRotate = true;   // drag to spin the home freely; the rotate button still turns it a quarter
   if (homeSpin) {
     if (!inHomeView()) homeSpin = null;
@@ -1559,6 +1600,7 @@ renderer.setAnimationLoop(() => {
       const inCar = a.veh && a.vehKind === 'car' && a.vehModel;
       if (inCar) a.group.userData.seat = driverSeat(a.vehModel);
       animateModel(a.group, dt, a.speed, onBike || inCar ? a.ry : a.heading, a.working && !onBike && !inCar, tnow, onBike ? 'bike' : inCar ? 'car' : a.sit && !a.veh, onBike || inCar ? 0 : a.exercise || 0);
+      animateAra(a.group, dt, a.speed, onBike || inCar ? a.ry : a.heading, a.working && !onBike && !inCar, onBike ? false : inCar ? 'car' : a.sit && !a.veh, a.lying);
     }
     if (a.veh) {
       { const dx = a.group.position.x - a.veh.position.x, dz = a.group.position.z - a.veh.position.z; const dd = Math.hypot(dx, dz); if (dd > 0.001 && dd < 5) spinWheels(a.veh, dd * (dx * Math.sin(a.veh.rotation.y) + dz * Math.cos(a.veh.rotation.y) >= 0 ? 1 : -1)); }

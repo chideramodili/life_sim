@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { loadCar, carClone } from './vehicles.js';
 import { whenNpcReady, upgradeToNpc, moveNpc } from './npc.js';
-import { buildHouse } from './houseBuild.js';
+import { buildHouse, showLevel, houseCut } from './houseBuild.js';
 
 const rnd = (seed) => {
   let s = seed >>> 0;
@@ -119,6 +119,7 @@ export function createInterior(scene) {
   let owned = []; // things to dispose when the room changes
   let current = null;
   let propsGroup = null;
+  let houseGroup = null;
   let solids = [];   // furniture boxes, so wandering customers walk around them
   const inSolid = (x, z) => solids.some((b) => x > b[0] - 0.3 && x < b[2] + 0.3 && z > b[1] - 0.3 && z < b[3] + 0.3);
 
@@ -657,6 +658,7 @@ export function createInterior(scene) {
   }
 
   function clear() {
+    houseGroup = null;
     for (const c of [...root.children]) root.remove(c);
     figures = [];
     seatSpots = [];
@@ -702,9 +704,12 @@ export function createInterior(scene) {
       const yard = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshStandardMaterial({ color: '#8a8478', roughness: 1 }));
       yard.rotation.x = -Math.PI / 2; yard.position.y = -0.02; root.add(yard);
       owned.push(yard.geometry, yard.material);
-      root.add(buildHouse(cfg, { inside: true }));
+      houseGroup = buildHouse(cfg, { inside: true }); root.add(houseGroup); showLevel(houseGroup, 0);
       propsGroup = null; solids = [];
     },
+    // Which floor of a player-built house is drawn (0 ground, 1 upper).
+    houseCut(cx, cz, px, pz) { if (houseGroup) houseCut(houseGroup, cx, cz, px, pz); },
+    houseLevel(lv) { if (houseGroup) showLevel(houseGroup, lv); },
     // Closing time: customers (not staff) head for the door and leave.
     closeUp() { roomOpenForVisits = false; for (const f of figures) { if (!f.target) continue; if (f.kind === 'away') f.kind = 'gone'; else if (['wander', 'idle', 'exit', 'enter'].includes(f.kind)) f.kind = 'leave'; } },
     // The floor space the props take up, as [x0, z0, x1, z1] boxes. Used once to build the server's furniture collision list.

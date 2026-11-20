@@ -2,6 +2,8 @@
 // opening hours, city events, rent and bills, a personal Home, and serving the built game.
 // The server owns the truth (accounts, money, positions, trips) and saves it to a database.
 // Browsers only send requests.
+import { cleanAra, araPremium } from './araLook.js';
+import { createPay } from './pay.js';
 import express from 'express';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
@@ -434,7 +436,9 @@ const addColumn = (name, ddl) => {
 };
 for (const n of ['energy', 'fun', 'social', 'clean', 'toilet']) addColumn(n, 'INTEGER NOT NULL DEFAULT 70');
 addColumn('garage', "TEXT NOT NULL DEFAULT ''");   // private garage + parked vehicles (JSON)
-addColumn('look2', 'TEXT');             // new-generation character (JSON), null until the player has chosen one
+addColumn('look2', 'TEXT');
+addColumn('ara', 'TEXT');               // optional 3D character settings (JSON), null = the classic character
+addColumn('ara_v', 'INTEGER NOT NULL DEFAULT 0');             // new-generation character (JSON), null until the player has chosen one
 addColumn('recovery_hash', 'TEXT');
 addColumn('email', 'TEXT');             // verified email (password reset by email)
 addColumn('mail_code', 'TEXT');         // sha256 of the 6-digit code we emailed
@@ -492,6 +496,7 @@ const q = {
   userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
   setBody: db.prepare('UPDATE users SET body = ? WHERE id = ?'),
+  setAra: db.prepare('UPDATE users SET ara = ?, ara_v = ? WHERE id = ?'),
   setLook2: db.prepare('UPDATE users SET look2 = ?, body = ? WHERE id = ?'),
   setEyes: db.prepare('UPDATE users SET eyes = ? WHERE id = ?'),
   lookDone: db.prepare('UPDATE users SET look_done = 1 WHERE id = ?'),
@@ -634,6 +639,13 @@ const USER_RE = /^[A-Za-z0-9_]{3,16}$/;
 const app = express();
 // Behind a hosting service's proxy, set TRUST_PROXY=1 so the login limit sees each player's real address.
 if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY);
+// Subscriptions (Paystack). The webhook needs the raw body (to check its signature), so it is registered before the JSON reader.
+const pay = createPay({
+  db,
+  setVipLive: (uid, tier) => { for (const p of players.values()) if (p.userId === uid) p.vip = tier; },
+  notifyUser: (uid, msg) => { for (const p of players.values()) if (p.userId === uid) notice(p, msg); },
+});
+app.post('/api/pay/webhook', express.raw({ type: '*/*', limit: '100kb' }), pay.webhook);
 app.use(express.json({ limit: '2kb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -647,6 +659,9 @@ app.use((req, res, next) => {
 });
 
 const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
+pay.routes(app, { authUser: (req) => userFromToken(bearer(req)) });
+setTimeout(() => pay.sweep(), 5000).unref();
+setInterval(() => pay.sweep(), 10 * 60 * 1000).unref();
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
@@ -923,7 +938,7 @@ app.post('/api/admin/vip', (req, res) => {
   if (!u) return res.status(404).json({ error: 'No such player.' });
   const tier = Math.floor(Number(req.body && req.body.tier));
   if (!Number.isFinite(tier) || tier < 0 || tier > 3) return res.status(400).json({ error: 'tier must be 0, 1, 2 or 3.' });
-  db.prepare('UPDATE users SET vip = ? WHERE id = ?').run(tier, u.id);
+  db.prepare('UPDATE users SET vip = ?, vip_until = 0 WHERE id = ?').run(tier, u.id);   // given by the owner: no end date
   for (const p of players.values()) if (p.userId === u.id) p.vip = tier;
   res.json({ ok: true, user: u.username, tier });
 });
@@ -1048,6 +1063,8 @@ function snapshot(key) {
       if (p.body === 'woman') o.b = 1;
       if (p.vip > 0) o.vp = p.vip;
       if (p.look2) o.v2 = look2Str(p.look2);
+      if (p.ara) o.ar = p.araV;
+      if (p.lv) o.lv = 1;
       if (p.eyes && p.eyes !== 'brown') o.e = p.eyes;
       if (p.skin) o.s = p.skin;
       if (p.hair && p.hair !== 'brown') o.h = p.hair;
@@ -2108,11 +2125,12 @@ process.on('SIGTERM', shutdown);
 // This can push a room slightly over its cap for a moment, which is better than leaving someone stranded.
 // Boxes you cannot walk through where you are now: the room's own props plus, at home, the furniture placed there.
 const _houseSolidsCache = new WeakMap();
-const houseSolids = (cfg) => { let s = _houseSolidsCache.get(cfg); if (!s) { s = HS.solids(cfg); _houseSolidsCache.set(cfg, s); } return s; };
+const houseSolids = (cfg, lv = 0) => { let s = _houseSolidsCache.get(cfg); if (!s) { s = {}; _houseSolidsCache.set(cfg, s); } if (!s[lv]) s[lv] = HS.solids(cfg, lv); return s[lv]; };
+const houseCfgOf = (p) => { if (p.room !== 'biz') return null; const rec = LOTS[p.city].get(p.bizLot); return rec && rec.house && rec.house.cfg ? rec.house.cfg : null; };
 function extraSolids(p) {
   if (p.room === HOME) return homeSolids(p.home);
   if (p.room === 'friendhome') { const host = byUser.get(p.visiting); return host ? homeSolids(host.home) : []; }
-  if (p.room === 'biz') { const rec = LOTS[p.city].get(p.bizLot); if (rec && rec.house && rec.house.cfg) return houseSolids(rec.house.cfg); }
+  if (p.room === 'biz') { const rec = LOTS[p.city].get(p.bizLot); if (rec && rec.house && rec.house.cfg) return houseSolids(rec.house.cfg, p.lv || 0); }
   return null;
 }
 const HOSPITAL_BEDS = [{ x: -8, z: -5.9 }, { x: -1, z: -5.9 }]; // the middle bed holds the ambient patient
@@ -2172,6 +2190,7 @@ function moveNow(p, roomId, x = roomId === 'street' ? spawnOf(p.city).x : 0, z =
   if (roomId === 'street' || roomId === HOME) p.fromDistrict = null;
   p.trip = null;
   p.fxEnd = null; p.wfh = null; p.sitTo = null; p.frozenUntil = 0;
+  p.lv = 0;   // you always arrive on the ground floor
   if (p.lying) { p.lying = false; p.bedAt = null; p.anim = null; }
   p.x = p.tx = x;
   p.z = p.tz = z;
@@ -2733,7 +2752,7 @@ io.on('connection', (socket) => {
     city: homeCity,
     homeCity: myHomeCity,
     livein: user.livein || null,
-    vip: Math.max(0, Math.min(3, Number(user.vip) || 0)),
+    vip: Math.max(0, Math.min(3, pay.vipValid(user) || 0)),
     trip: null,
     x: room === 'street' ? spawnOf(homeCity).x : 0, z: room === 'street' ? spawnOf(homeCity).z : 0, tx: room === 'street' ? spawnOf(homeCity).x : 0, tz: room === 'street' ? spawnOf(homeCity).z : 0,
     color: COLORS[user.id % COLORS.length],
@@ -2767,6 +2786,8 @@ io.on('connection', (socket) => {
     faceShape: (() => { try { const a = JSON.parse(saved.face); return Array.isArray(a) && a.length === FACE_N && a.every((n) => Number.isInteger(n) && n >= -3 && n <= 3) ? a : new Array(FACE_N).fill(0); } catch { return new Array(FACE_N).fill(0); } })(),
     lookDone: saved.look_done !== 0,
     look2: parseLook2(saved.look2),
+    ara: (() => { try { return saved.ara ? cleanAra(JSON.parse(saved.ara)) : null; } catch { return null; } })(),
+    araV: Number.isInteger(saved.ara_v) ? saved.ara_v : 0,
     body: saved.body === 'woman' ? 'woman' : 'man',
     eyes: EYE_IDS.includes(saved.eyes) ? saved.eyes : 'brown',
     skin: Number.isInteger(saved.skin) && saved.skin >= 0 && saved.skin < SKIN_COUNT ? saved.skin : 0,
@@ -2903,6 +2924,24 @@ io.on('connection', (socket) => {
     p.body = l.g === 'f' ? 'woman' : 'man';
     if (!p.lookDone) { p.lookDone = true; q.lookDone.run(p.userId); }
     q.setLook2.run(JSON.stringify(l), p.body, p.userId);
+  });
+  // The 3D character (optional). null goes back to the classic character. Premium items are refused unless owned.
+  socket.on('setAra', (v) => {
+    if (!allow(p.socialTimes, 6, 10000)) return;
+    if (v === null) { p.ara = null; p.araV += 1; q.setAra.run(null, p.araV, p.userId); return notice(p, 'Back to your classic character.'); }
+    const a = cleanAra(v);
+    if (!a) return notice(p, 'That character could not be saved.');
+    const prem = araPremium(a);
+    if (prem.length && !(p.vip > 0)) return notice(p, `Premium items need VIP (Look → VIP): ${prem.slice(0, 4).join(', ')}${prem.length > 4 ? '…' : ''}.`);
+    p.ara = a; p.araV += 1;
+    q.setAra.run(JSON.stringify(a), p.araV, p.userId);
+    notice(p, 'Your 3D character is saved.');
+  });
+  // Someone else's 3D character settings (the browser asks once, when it sees a new version in the snapshot).
+  socket.on('araGet', (sid) => {
+    if (typeof sid !== 'string' || !allow(p.socialTimes, 40, 10000)) return;
+    const t = players.get(sid);
+    if (t && t.ara) socket.emit('araData', { id: t.id, v: t.araV, p: t.ara });
   });
   // Eye colour: only the listed colours are accepted.
   socket.on('setEyes', (v) => {
@@ -5179,6 +5218,8 @@ setInterval(() => {
       }
     }
   }
+  // Stairs in a player-built house: climbing past the top of the stairs puts you on the upper floor, going down puts you back.
+  for (const p of players.values()) { if (p.room !== 'biz') continue; const hc = houseCfgOf(p); if (hc && hc.st) p.lv = HS.levelAfter(hc, p.lv || 0, p.x, p.z); else p.lv = 0; }
   for (const cityId of CITY_IDS) {
     for (const id of Object.keys(ROOMS)) {
       if (ROOMS[id].solo || id === 'biz') continue;

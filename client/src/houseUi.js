@@ -27,7 +27,12 @@ export function initHouse(socket) {
     + '#housePanel svg { width: 100%; height: auto; touch-action: manipulation; display: block; margin: 6px auto; background: var(--bg); border-radius: 8px; }';
   document.head.append(st);
 
-  let d = null, sel = null /* {city,id} */, mode = 'home' /* home | custom */, cfg = null, tool = 'walls', furn = 'bed', chk = null, dirty = false, timer = 0;
+  let d = null, sel = null /* {city,id} */, mode = 'home' /* home | custom */, cfg = null, tool = 'walls', furn = 'bed', chk = null, dirty = false, timer = 0, floorNo = 0 /* 0 ground, 1 upper */;
+  const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]], DIR_ARROW = ['↑', '→', '↓', '←'];
+  const cur = () => (floorNo === 1 && cfg.up ? cfg.up : cfg);   // the floor being edited: { h, v, furn }
+  const stairCells = () => { if (!cfg.st) return []; const [dx, dz] = DIRS[cfg.st.r]; return [[cfg.st.x, cfg.st.z], [cfg.st.x + dx, cfg.st.z + dz]]; };
+  const onStair = (i, j) => stairCells().some((c) => c[0] === i && c[1] === j);
+  const stairOk = (x, z, r) => { const [dx, dz] = DIRS[r]; const g = (a, b) => a >= 0 && b >= 0 && a < cfg.w && b < cfg.d; return g(x, z) && g(x + dx, z + dz) && g(x + 2 * dx, z + 2 * dz) && g(x - dx, z - dz); };
   const key = (l) => `${l.city}:${l.id}`;
   const curLot = () => d && d.lots.find((l) => sel && l.city === sel.city && l.id === sel.id);
   const E = { NONE: 0, WALL: 1, DOOR: 2, WINDOW: 3 };
@@ -50,21 +55,67 @@ export function initHouse(socket) {
   }
   const outerH = (j, c) => j === 0 || j === c.d, outerV = (i, c) => i === 0 || i === c.w;
   function cycleEdge(kind, j, i) {
-    const arr = kind === 'h' ? cfg.h : cfg.v;
+    const L = cur(), arr = kind === 'h' ? L.h : L.v;
     const outer = kind === 'h' ? outerH(j, cfg) : outerV(i, cfg);
-    const front = kind === 'h' && j === cfg.d;
+    const front = kind === 'h' && j === cfg.d && floorNo === 0, back = kind === 'h' && j === 0 && floorNo === 0;
     let e = arr[j][i];
-    do { e = (e + 1) % 4; } while (e === E.DOOR && outer && !front);   // outside doors only at the front
+    do { e = (e + 1) % 4; } while (e === E.DOOR && outer && !front && !back);   // outside doors: the front, and one at the back (garden), on the ground floor
     arr[j][i] = e;
     if (e === E.DOOR && front) for (let k = 0; k < cfg.w; k++) if (k !== i && cfg.h[cfg.d][k] === E.DOOR) cfg.h[cfg.d][k] = E.WALL;   // only one street door
+    if (e === E.DOOR && back) for (let k = 0; k < cfg.w; k++) if (k !== i && cfg.h[0][k] === E.DOOR) cfg.h[0][k] = E.WALL;   // only one back door
+    if (!cfg.h[0].includes(E.DOOR)) cfg.yard = [];   // no back door, no garden
     touch();
   }
   function cellTap(i, j) {
-    const at = cfg.furn.findIndex((f) => f.x === i && f.z === j);
-    if (furn === 'erase') { if (at >= 0) cfg.furn.splice(at, 1); }
-    else if (at >= 0 && cfg.furn[at].k === furn) cfg.furn[at].r = (cfg.furn[at].r + 1) % 4;
-    else { if (at >= 0) cfg.furn.splice(at, 1); if (cfg.furn.length >= d.catalog.limits.maxFurn) return; cfg.furn.push({ k: furn, x: i, z: j, r: 0 }); }
+    if (onStair(i, j)) return;   // the stairs are in the way
+    if (furn === 'pool' && floorNo === 1) return;   // pools only on the ground floor
+    const list = cur().furn;
+    const at = list.findIndex((f) => f.x === i && f.z === j);
+    if (furn === 'erase') { if (at >= 0) list.splice(at, 1); }
+    else if (at >= 0 && list[at].k === furn) { if (furn === 'pool') list.splice(at, 1); else list[at].r = (list[at].r + 1) % 4; }
+    else { if (at >= 0) list.splice(at, 1); if (list.length >= d.catalog.limits.maxFurn) return; list.push({ k: furn, x: i, z: j, r: 0 }); }
     touch();
+  }
+  // Stairs: tap a square to start them there; tap the same square again to turn them. They need room: the foot, two squares, and the top landing.
+  function stairTap(i, j) {
+    if (!cfg.up) return;
+    let r = cfg.st && cfg.st.x === i && cfg.st.z === j ? (cfg.st.r + 1) % 4 : cfg.st && onStair(i, j) ? cfg.st.r : 0;
+    for (let k = 0; k < 4; k++) { if (stairOk(i, j, (r + k) % 4)) { r = (r + k) % 4; cfg.st = { x: i, z: j, r }; touch(); return; } }
+  }
+  // Garden: a 9 x 9 lattice of 2 m tiles around the house. Tap to put a pool tile there.
+  const geomC = () => { const dc = cfg.h[cfg.d].findIndex((e) => e === E.DOOR); const x0 = -(2 * dc + 1); return { x0, x1: x0 + cfg.w * 2, z0: 9.5 - cfg.d * 2, z1: 9.5 }; };
+  const onHouse = (a, b) => { const g = geomC(); return 2 * a + 1 > g.x0 + 0.01 && 2 * a - 1 < g.x1 - 0.01 && 2 * b + 1.5 > g.z0 + 0.01 && 2 * b - 0.5 < g.z1 - 0.01; };
+  function yardTap(a, b) {
+    if (onHouse(a, b)) return;
+    cfg.yard = cfg.yard || [];
+    const at = cfg.yard.findIndex((t) => t.a === a && t.b === b);
+    if (at >= 0) cfg.yard.splice(at, 1); else { if (cfg.yard.length >= 24) return; cfg.yard.push({ a, b }); }
+    touch();
+  }
+  function drawYard(parent) {
+    const S = 34, P = 6, n = 9, W = n * S + P * 2, svg = svgEl('svg', { viewBox: `0 0 ${W} ${W + 12}` });
+    for (let b = -4; b <= 4; b++) for (let a = -4; a <= 4; a++) {
+      const x = P + (a + 4) * S, y = P + (b + 4) * S, house = onHouse(a, b), pool = (cfg.yard || []).some((t) => t.a === a && t.b === b);
+      const r = svgEl('rect', { x: x + 1, y: y + 1, width: S - 2, height: S - 2, rx: 3, fill: house ? '#5a5f6b' : pool ? '#3aa6d9' : '#2f4a35' });
+      if (!house) r.addEventListener('click', () => yardTap(a, b));
+      svg.append(r);
+      if (house) { const t = svgEl('text', { x: x + S / 2, y: y + S / 2 + 4, 'text-anchor': 'middle', 'font-size': 10, fill: '#cfd3dc', 'pointer-events': 'none' }); t.textContent = 'house'; svg.append(t); }
+    }
+    const lab = svgEl('text', { x: W / 2, y: W + 9, 'text-anchor': 'middle', 'font-size': 10, fill: '#9aa3b5' }); lab.textContent = '▲ back of the house / street is at the bottom ▼'; svg.append(lab);
+    parent.append(svg);
+  }
+  function addSecondFloor() {
+    const w = cfg.w, dd = cfg.d, h = Array.from({ length: dd + 1 }, () => Array(w).fill(0)), v = Array.from({ length: dd }, () => Array(w + 1).fill(0));
+    for (let i = 0; i < w; i++) { h[0][i] = i % 2 ? 1 : 3; h[dd][i] = i % 2 ? 1 : 3; }
+    for (let j = 0; j < dd; j++) { v[j][0] = j % 2 ? 1 : 3; v[j][w] = j % 2 ? 1 : 3; }
+    cfg.up = { h, v, furn: [] };
+    // first free place for the stairs: along the back, facing the front
+    cfg.st = null;
+    outer: for (const r of [2, 1, 3, 0]) for (let z = 0; z < dd; z++) for (let x = 0; x < w; x++) if (stairOk(x, z, r) && !(x === Math.floor(w / 2) && z === dd - 1)) { cfg.st = { x, z, r }; break outer; }
+    if (!cfg.st) { cfg.up = null; return false; }
+    // the two stair squares hold no furniture
+    cfg.furn = cfg.furn.filter((f) => !onStair(f.x, f.z));
+    return true;
   }
   function touch() { dirty = true; chk = null; paint(); clearTimeout(timer); timer = setTimeout(() => { if (sel && cfg) socket.emit('houseCheck', { ...sel, cfg }); }, 250); }
 
@@ -76,7 +127,10 @@ export function initHouse(socket) {
       const r = svgEl('rect', { x: P + i * S + 1, y: P + j * S + 1, width: S - 2, height: S - 2, fill: '#2b2f3a', rx: 3 });
       if (tool === 'furn') r.addEventListener('click', () => cellTap(i, j));
       svg.append(r);
-      const f = cfg.furn.find((q) => q.x === i && q.z === j);
+      if (tool === 'stairs') r.addEventListener('click', () => stairTap(i, j));
+      const f = cur().furn.find((q) => q.x === i && q.z === j);
+      if (onStair(i, j)) { r.setAttribute('fill', '#3a4a66'); const ar = svgEl('text', { x: P + i * S + S / 2, y: P + j * S + S / 2 + 9, 'text-anchor': 'middle', 'font-size': 28, fill: '#ffd43b', 'pointer-events': 'none' }); ar.textContent = '🪜' + DIR_ARROW[cfg.st.r]; ar.setAttribute('font-size', 22); svg.append(ar); }
+      else if (floorNo === 1 && cfg.st) { const [sx, sz] = [cfg.st.x + 2 * DIRS[cfg.st.r][0], cfg.st.z + 2 * DIRS[cfg.st.r][1]]; if (sx === i && sz === j) r.setAttribute('fill', '#2f4a3a'); }
       if (f) {
         const t = svgEl('text', { x: P + i * S + S / 2, y: P + j * S + S / 2 + 8, 'text-anchor': 'middle', 'font-size': 26, 'pointer-events': 'none' }); t.textContent = d.catalog.furn[f.k].icon; svg.append(t);
         const a = svgEl('text', { x: P + i * S + S - 6, y: P + j * S + 12, 'text-anchor': 'end', 'font-size': 11, fill: '#ffd43b', 'pointer-events': 'none' }); a.textContent = ['↑', '→', '↓', '←'][f.r]; svg.append(a);
@@ -88,8 +142,8 @@ export function initHouse(socket) {
       svg.append(ln);
       if (tool === 'walls') { const hit = svgEl('line', { x1, y1, x2, y2, stroke: 'transparent', 'stroke-width': 24, 'stroke-linecap': 'round' }); hit.addEventListener('click', () => cycleEdge(kind, j, i)); svg.append(hit); }
     };
-    for (let j = 0; j <= cfg.d; j++) for (let i = 0; i < cfg.w; i++) edge(P + i * S + 6, P + j * S, P + (i + 1) * S - 6, P + j * S, cfg.h[j][i], 'h', j, i);
-    for (let j = 0; j < cfg.d; j++) for (let i = 0; i <= cfg.w; i++) edge(P + i * S, P + j * S + 6, P + i * S, P + (j + 1) * S - 6, cfg.v[j][i], 'v', j, i);
+    for (let j = 0; j <= cfg.d; j++) for (let i = 0; i < cfg.w; i++) edge(P + i * S + 6, P + j * S, P + (i + 1) * S - 6, P + j * S, cur().h[j][i], 'h', j, i);
+    for (let j = 0; j < cfg.d; j++) for (let i = 0; i <= cfg.w; i++) edge(P + i * S, P + j * S + 6, P + i * S, P + (j + 1) * S - 6, cur().v[j][i], 'v', j, i);
     const lab = svgEl('text', { x: W / 2, y: Hh - 3, 'text-anchor': 'middle', 'font-size': 11, fill: '#9aa3b5' }); lab.textContent = '▼ street / front door side ▼'; svg.append(lab);
     parent.append(svg);
   }
@@ -143,18 +197,31 @@ export function initHouse(socket) {
     const sz = el('div', 'hbBtns');
     for (const [lab, dw, dd] of [['Wider', 1, 0], ['Narrower', -1, 0], ['Deeper', 0, 1], ['Shallower', 0, -1]]) {
       const b = el('button', 'hbGo alt', lab); const nw = cfg.w + dw, nd = cfg.d + dd;
-      b.disabled = nw < cat.limits.minW || nd < cat.limits.minD || nw > l.max.w || nd > l.max.d;
+      b.disabled = Boolean(cfg.up) || nw < cat.limits.minW || nd < cat.limits.minD || nw > l.max.w || nd > l.max.d;
       b.addEventListener('click', () => { cfg = resize(cfg, nw, nd); touch(); }); sz.append(b);
     }
-    body.append(el('div', 'hbSub', `Size: ${cfg.w} × ${cfg.d} cells (max ${l.max.w} × ${l.max.d}). Each cell is 2 m.`), sz);
+    body.append(el('div', 'hbSub', `Size: ${cfg.w} × ${cfg.d} cells (max ${l.max.w} × ${l.max.d}). Each cell is 2 m.${cfg.up ? ' Take the second floor away to change the size.' : ''}`), sz);
+    if (floorNo === 1 && !cfg.up) floorNo = 0;
+    if (floorNo === 2 && !cfg.h[0].includes(E.DOOR)) floorNo = 0;
+    const fl = el('div', 'hbBtns');
+    const g0 = el('button', 'hbGo alt' + (floorNo === 0 ? ' on' : ''), 'Ground floor'); g0.addEventListener('click', () => { floorNo = 0; paint(); }); fl.append(g0);
+    if (cfg.h[0].includes(E.DOOR)) { const gy = el('button', 'hbGo alt' + (floorNo === 2 ? ' on' : ''), '🌳 Garden'); gy.addEventListener('click', () => { floorNo = 2; paint(); }); fl.append(gy); }
+    if (cfg.up) {
+      const g1 = el('button', 'hbGo alt' + (floorNo === 1 ? ' on' : ''), 'Upper floor'); g1.addEventListener('click', () => { floorNo = 1; paint(); }); fl.append(g1);
+      const rm = el('button', 'hbGo alt', 'Remove 2nd floor'); rm.addEventListener('click', () => { cfg.up = null; cfg.st = null; floorNo = 0; if (tool === 'stairs') tool = 'walls'; touch(); }); fl.append(rm);
+    } else {
+      const add = el('button', 'hbGo alt', '➕ Add a second floor (with stairs)'); add.addEventListener('click', () => { if (addSecondFloor()) { floorNo = 1; touch(); } else chk = { ok: false, why: 'This house is too small for stairs. Make it bigger first (the stairs need 4 squares in a line).' }; paint(); }); fl.append(add);
+    }
+    body.append(fl);
     const tools = el('div', 'hbBtns');
-    for (const [k, lab] of [['walls', '🧱 Walls, doors, windows'], ['furn', '🛋️ Furniture']]) { const b = el('button', 'hbGo alt' + (tool === k ? ' on' : ''), lab); b.addEventListener('click', () => { tool = k; paint(); }); tools.append(b); }
-    body.append(tools);
-    body.append(el('div', 'hbSub', tool === 'walls' ? 'Tap a line to change it: Open → Wall → Door → Window. Only one door on the front.' : 'Pick a thing, then tap a square. Tap the same thing again to turn it.'));
-    drawGrid(body);
-    if (tool === 'furn') {
+    for (const [k, lab] of [['walls', '🧱 Walls, doors, windows'], ['furn', '🛋️ Furniture'], ...(cfg.up ? [['stairs', '🪜 Stairs']] : [])]) { const b = el('button', 'hbGo alt' + (tool === k ? ' on' : ''), lab); b.addEventListener('click', () => { tool = k; paint(); }); tools.append(b); }
+    if (floorNo !== 2) body.append(tools);
+    body.append(el('div', 'hbSub', floorNo === 2 ? 'Garden: tap a square to put a pool tile there (₦25,000 each); tap again to remove it. Tiles side by side join into one pool. The grey squares are the house.' : (floorNo === 1 ? '2nd floor. ' : cfg.up ? 'Ground floor. ' : '') + (tool === 'walls' ? 'Tap a line to change it: Open → Wall → Door → Window. Only one door on the front' + (floorNo === 1 ? ' (none upstairs).' : ', plus one optional back door that opens the garden.') : tool === 'stairs' ? 'Tap a square to put the stairs there; tap again to turn them. They climb over two squares (the 🪜 arrow shows which way up) and need a free square at the bottom and one at the top.' : 'Pick a thing, then tap a square. Tap the same thing again to turn it.')));
+    if (floorNo === 2) drawYard(body); else drawGrid(body);
+    if (tool === 'furn' && floorNo !== 2) {
       const pal = el('div', 'hbPal');
-      for (const k of Object.keys(cat.furn)) { const b = el('button', furn === k ? 'on' : '', cat.furn[k].icon); b.title = `${cat.furn[k].label} ${naira(cat.furn[k].price)}`; b.addEventListener('click', () => { furn = k; paint(); }); pal.append(b); }
+      for (const k of Object.keys(cat.furn)) {
+        if (floorNo === 1 && cat.furn[k].groundOnly) continue; const b = el('button', furn === k ? 'on' : '', cat.furn[k].icon); b.title = `${cat.furn[k].label} ${naira(cat.furn[k].price)}`; b.addEventListener('click', () => { furn = k; paint(); }); pal.append(b); }
       const e = el('button', furn === 'erase' ? 'on' : '', '🗑️'); e.addEventListener('click', () => { furn = 'erase'; paint(); }); pal.append(e);
       body.append(pal, el('div', 'hbSub', furn === 'erase' ? 'Tap a square to remove what is on it.' : `${cat.furn[furn].label}: ${naira(cat.furn[furn].price)}`));
     }
@@ -172,7 +239,7 @@ export function initHouse(socket) {
     const pr = el('div', 'hbRow');
     if (chk && chk.cost) {
       const c = chk.cost;
-      pr.append(el('div', 'hbTop', `Total ${naira(c.total)}`), el('div', 'hbSub', `Foundation ${naira(c.foundation)} · roof ${naira(c.roof)} · floor ${naira(c.floor)} · walls ${naira(c.walls)} · doors ${naira(c.doors)} · windows ${naira(c.windows)} · furniture ${naira(c.furniture)}`));
+      pr.append(el('div', 'hbTop', `Total ${naira(c.total)}`), el('div', 'hbSub', `Foundation ${naira(c.foundation)} · roof ${naira(c.roof)} · floor ${naira(c.floor)} · walls ${naira(c.walls)} · doors ${naira(c.doors)} · windows ${naira(c.windows)} · furniture ${naira(c.furniture)}${c.garden ? ` · garden ${naira(c.garden)}` : ''}${c.upper ? ` · upper floor ${naira(c.upper)} · stairs ${naira(c.stairs)}` : ''}`));
       if (chk.old) pr.append(el('div', 'hbSub', chk.charge >= 0 ? `Renovation costs you ${naira(chk.charge)} more.` : `Renovation pays you back ${naira(-chk.charge)}.`));
       pr.append(chk.ok ? el('div', 'hbOk', '✓ This plan is allowed.') : el('div', 'hbErr', chk.why));
     } else pr.append(el('div', 'hbSub', 'Checking…'));

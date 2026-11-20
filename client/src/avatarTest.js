@@ -164,6 +164,15 @@ $('save').addEventListener('click', () => {
 $('owned').addEventListener('change', (e) => { owned = e.target.checked; premiumNote(); });
 $('load').addEventListener('click', () => { try { params = { ...params, ...JSON.parse($('json').value) }; paintTab(); rebuildSoon(); } catch { setStatus('That is not valid settings text.'); } });
 
+// ----- inside the game: this page is shown in a frame, and the game itself (not this page) talks to the server
+if (q.get('game') && window.parent !== window) {
+  for (const id of ['useGame', 'classic', 'closeGame']) $(id).hidden = false;
+  const say = (m) => window.parent.postMessage(m, location.origin);
+  $('useGame').addEventListener('click', () => { if (!ch) return; say({ type: 'ara-save', params: ch.params }); setStatus('Sent. Check the game message.'); });
+  $('classic').addEventListener('click', () => say({ type: 'ara-classic' }));
+  $('closeGame').addEventListener('click', () => say({ type: 'ara-close' }));
+}
+
 // ----- run
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => { const d = Math.min(clock.getDelta(), 0.1); if (mixer) mixer.update(d); if (ch) ch.update(d); controls.update(); renderer.render(scene, camera); });

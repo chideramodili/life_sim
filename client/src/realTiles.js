@@ -116,7 +116,7 @@ async function getTile(cityId, k) {
 export function createRealTiles(cityId, half, T, N, theme = {}) {
   const group = new THREE.Group();
   const wtex = windowTex();
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: wtex, side: THREE.DoubleSide });
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: wtex, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });   // roads and grass lie almost flat on the ground: the offset stops them flickering
   const tiles = new Map();      // "i_j" -> { state: 'loading'|'ready'|'none', chunks: Map, areas: [] }
   const live = new Map();       // "i_j|cx,cz" -> Mesh
   const areaMeshes = new Map(); // "i_j" -> Mesh[]
@@ -147,15 +147,15 @@ export function createRealTiles(cityId, half, T, N, theme = {}) {
         if (cur && piece.length > 1) cur.roads.push({ p: piece, w: r.w, c: r.c, b: r.b });
       }
       for (const b of d.buildings || []) { let cx = 0, cz = 0; for (const p of b.p) { cx += p[0]; cz += p[1]; } cx /= b.p.length; cz /= b.p.length; slot(cx, cz).blds.push({ p: b.p, h: b.h, cx, cz }); }
-      for (const g of d.green || []) t.areas.push({ p: g.p, y: 0.12, c: col(GREEN) });
-      for (const w of d.water || []) t.areas.push({ p: w.p, y: 0.2, c: col('#6fb3e0') });
+      for (const g of d.green || []) t.areas.push({ p: g.p, y: 0.03, c: col(GREEN) });
+      for (const w of d.water || []) t.areas.push({ p: w.p, y: 0.045, c: col('#6fb3e0') });
       t.state = 'ready';
       for (const a of t.areas) areaQueue.push({ t, a });
     }).catch(() => { t.state = 'none'; });
   }
   function buildChunk(s) {
     const parts = [];
-    s.roads.sort((a, b) => a.w - b.w).forEach((r, i) => parts.push(ribbon(r.p, r.w, (r.b ? 0.45 : 0.3) + i * 0.0008, col(ROAD[r.c] || '#8a8a8e'))));
+    s.roads.sort((a, b) => a.w - b.w).forEach((r, i) => parts.push(ribbon(r.p, r.w, (r.b ? 0.12 : 0.06) + Math.min(i, 60) * 0.0004, col(ROAD[r.c] || '#8a8a8e'))));
     for (const b of s.blds) {
       const r = hash(Math.round(b.cx), Math.round(b.cz)); const h = b.h || 3.2 + Math.floor(r * 3) * 3.2;
       const wall = col(pal[Math.floor(r * 97) % pal.length], 0.9 + r * 0.15), roof = col(pal[(Math.floor(r * 97) + 2) % pal.length], 0.6);
