@@ -66,6 +66,29 @@ export function initLife(socket) {
       }
     }
   }
+  // ----- Attributes and the Personal Defence Rating (set at the top of the Skills panel; training buttons work at the Gym) -----
+  let attrs = null;
+  function paintAttrs() {
+    const box = $('attrBox'); if (!box || !attrs) return;
+    box.textContent = '';
+    const head = el('div', 'prHead'); head.append(el('span', '', 'Personal Defence Rating'), el('b', '', `${attrs.rating}/100`));
+    box.append(head);
+    for (const a of attrs.list) {
+      const r = el('div', 'arow'), bar = el('div', 'nbar'), f = el('div', 'nfill');
+      f.style.width = `${Math.min(100, a.v)}%`; bar.append(f);
+      r.append(el('span', 'nlabel', a.label), bar, el('span', 'npct', `${a.v}`));
+      box.append(r);
+    }
+    const row = el('div', 'trainRow');
+    for (const p of attrs.programs) {
+      const b = el('button', 'mini hot', `${p.label} · ₦${fmt(p.cost)}`);
+      b.title = `${p.attr}: ${p.left} sessions left today`;
+      b.addEventListener('click', () => socket.emit('train', p.id));
+      row.append(b);
+    }
+    box.append(row, el('div', 'fine2', 'Train at the Gym. Each program has a rest time and 5 full sessions a day; gains shrink as you get stronger. Experience grows with your level.'));
+  }
+  socket.on('attrs', (a) => { attrs = a; paintAttrs(); });
   socket.on('skills', (s) => {
     skills = s;
     paintSkills();
@@ -144,6 +167,11 @@ export function initLife(socket) {
     }
     const w = m.wellness;
     if (!w) return;
+    if (typeof w.health === 'number') {
+      $('healthFill').style.width = `${w.health}%`;
+      $('healthFill').style.background = w.health < 25 ? 'var(--danger)' : 'var(--hi)';
+      $('healthPct').textContent = `${w.health}%`;
+    }
     $('stressFill').style.width = `${w.stress}%`;
     $('stressFill').style.background = w.stress >= 70 ? 'var(--danger)' : 'var(--hi)';
     $('stressPct').textContent = `${w.stress}%`;

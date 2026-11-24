@@ -57,25 +57,23 @@ function furniture(g, f, cx, cz, all) {
 
 export const LEVEL_H = 3.2;
 const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
-const stairRect = (cfg) => {
-  const { x0, z0 } = origin(cfg), { x, z, r } = cfg.st, [dx, dz] = DIRS[r];
+const stairRect = (cfg, rec = cfg.st) => {
+  const { x0, z0 } = origin(cfg), { x, z, r } = rec, [dx, dz] = DIRS[r];
   const ax = x0 + x * CELL, az = z0 + z * CELL, bx = ax + dx * CELL, bz = az + dz * CELL;
   return { x0: Math.min(ax, bx), z0: Math.min(az, bz), x1: Math.max(ax, bx) + CELL, z1: Math.max(az, bz) + CELL, dx, dz };
 };
-// How high a person stands: on the stairs it follows the steps (same rule as the server), elsewhere it is the floor they are on.
+const tAlong = (q, px, pz) => (px < q.x0 || px > q.x1 || pz < q.z0 || pz > q.z1 ? -1 : q.dx > 0 ? (px - q.x0) / (q.x1 - q.x0) : q.dx < 0 ? (q.x1 - px) / (q.x1 - q.x0) : q.dz > 0 ? (pz - q.z0) / (q.z1 - q.z0) : (q.z1 - pz) / (q.z1 - q.z0));
+// How high a person stands: on a staircase it follows the steps (same rule as the server; down is negative), elsewhere it is the floor they are on.
 export function heightAt(cfg, lv, px, pz) {
-  if (!cfg || !cfg.st) return 0;
-  const q = stairRect(cfg);
-  if (px >= q.x0 && px <= q.x1 && pz >= q.z0 && pz <= q.z1) {
-    const t = q.dx > 0 ? (px - q.x0) / (q.x1 - q.x0) : q.dx < 0 ? (q.x1 - px) / (q.x1 - q.x0) : q.dz > 0 ? (pz - q.z0) / (q.z1 - q.z0) : (q.z1 - pz) / (q.z1 - q.z0);
-    return t * LEVEL_H;
-  }
+  if (!cfg) return 0;
+  if (cfg.st && lv >= 0) { const t = tAlong(stairRect(cfg, cfg.st), px, pz); if (t >= 0) return t * LEVEL_H; }
+  if (cfg.sd && lv <= 0) { const t = tAlong(stairRect(cfg, cfg.sd), px, pz); if (t >= 0) return -t * LEVEL_H; }
   return lv * LEVEL_H;
 }
 
 // 16 steps and two hand rails, climbing over two cells. Built facing +z, then turned to the stair direction.
-function stairs(cfg, col) {
-  const q = stairRect(cfg), grp = new THREE.Group(), n = 16, len = 2 * CELL, wd = CELL - 0.3, rise = LEVEL_H / n, run = len / n;
+function stairs(cfg, col, rec = cfg.st, down = false) {
+  const q = stairRect(cfg, rec), grp = new THREE.Group(), n = 16, len = 2 * CELL, wd = CELL - 0.3, rise = LEVEL_H / n, run = len / n;
   for (let i = 0; i < n; i++) box(grp, wd, rise * (i + 1), run, col, 0, rise * (i + 1) / 2, -len / 2 + run * (i + 0.5));
   const slope = Math.hypot(len, LEVEL_H), ang = Math.atan2(LEVEL_H, len);
   for (const sx of [-1, 1]) {
@@ -83,8 +81,10 @@ function stairs(cfg, col) {
     rail.rotation.x = -ang;
     for (const f of [0.1, 0.5, 0.9]) box(grp, 0.05, 0.95, 0.05, '#5a4630', sx * (wd / 2 + 0.05), LEVEL_H * f + 0.475, -len / 2 + len * f);
   }
-  grp.position.set((q.x0 + q.x1) / 2, 0, (q.z0 + q.z1) / 2);
-  grp.rotation.y = Math.atan2(q.dx, q.dz);
+  // Stairs down are the same staircase turned round and sunk: it climbs towards the cell you step on from.
+  if (down) box(grp, wd + 0.5, 0.04, len, '#4a4a50', 0, 0.02, 0);
+  grp.position.set((q.x0 + q.x1) / 2, down ? -LEVEL_H : 0, (q.z0 + q.z1) / 2);
+  grp.rotation.y = down ? Math.atan2(-q.dx, -q.dz) : Math.atan2(q.dx, q.dz);
   return grp;
 }
 
@@ -96,23 +96,34 @@ export function buildHouse(cfg, opts = {}) {
   const wallC = cfg.mats.wall, trimC = cfg.mats.trim, two = Boolean(cfg.up && cfg.st);
   const floorCol = FLOOR_COL[cfg.mats.floor] || '#a9794a';
   // foundation + floor
-  box(g, w * CELL + 0.6, cfg.found === 'raised' ? 0.5 : 0.2, d * CELL + 0.6, '#8d8a84', x0 + w, cfg.found === 'raised' ? -0.2 : -0.08, z0 + d);
-  const fl = box(g, w * CELL, 0.06, d * CELL, floorCol, x0 + w, 0.03, z0 + d);
-  fl.receiveShadow = true;
+  // (kept in its own group so the bunker view can hide it; with a bunker the floor has a hole over the stairs down)
+  const slab0 = new THREE.Group(); g.add(slab0); g.userData.slab0 = slab0;
+  const holes = new Set();
+  if (cfg.down && cfg.sd) { const [dx, dz] = DIRS[cfg.sd.r]; holes.add(`${cfg.sd.x},${cfg.sd.z}`); holes.add(`${cfg.sd.x + dx},${cfg.sd.z + dz}`); }
+  if (!holes.size) {
+    box(slab0, w * CELL + 0.6, cfg.found === 'raised' ? 0.5 : 0.2, d * CELL + 0.6, '#8d8a84', x0 + w, cfg.found === 'raised' ? -0.2 : -0.08, z0 + d);
+    box(slab0, w * CELL, 0.06, d * CELL, floorCol, x0 + w, 0.03, z0 + d).receiveShadow = true;
+  } else {
+    for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) {
+      if (holes.has(`${i},${j}`)) continue;
+      box(slab0, CELL, cfg.found === 'raised' ? 0.5 : 0.2, CELL, '#8d8a84', x0 + i * CELL + 1, cfg.found === 'raised' ? -0.2 : -0.08, z0 + j * CELL + 1);
+      box(slab0, CELL, 0.06, CELL, floorCol, x0 + i * CELL + 1, 0.03, z0 + j * CELL + 1).receiveShadow = true;
+    }
+  }
   // One floor's walls and furniture. oy lifts it to the upper floor.
-  const level = (hh_, vv_, furn, oy) => {
+  const level = (hh_, vv_, furn, oy, W = w, D = d, ox = 0, oz = 0, wc = wallC) => {
     const lg = new THREE.Group(); lg.position.y = oy; g.add(lg);
     // Inside, every wall is built twice: full height and cut low. houseCut() shows the low one for walls between the camera and you.
     lg.userData.walls = [];
     const wall = (x, z, alongX, e) => {
       if (e === E.NONE) return;
       const build = (hh, into) => {
-        const mk = (l, h, y, off, c, extra) => box(into, alongX ? l : T, h, alongX ? T : l, c || wallC, alongX ? x + off : x, y, alongX ? z : z + off, extra);
+        const mk = (l, h, y, off, c, extra) => box(into, alongX ? l : T, h, alongX ? T : l, c || wc, alongX ? x + off : x, y, alongX ? z : z + off, extra);
         if (e === E.WALL) { mk(CELL, hh, hh / 2, CELL / 2); mk(CELL + 0.05, 0.08, hh, CELL / 2, trimC); }
         else if (e === E.WINDOW) {
           mk(CELL, 0.9, 0.45, CELL / 2); if (hh > 1.1) { mk(CELL, hh - 2.1, (hh + 2.1) / 2, CELL / 2); mk(CELL * 0.8, 1.2, 1.5, CELL / 2, '#bfe3f5', { transparent: true, opacity: 0.45, emissive: '#bfe3f5', emissiveIntensity: 0.2 }); }
         } else if (e === E.DOOR) {
-          mk(0.25, 2.2, 1.1, 0.12, trimC); mk(0.25, 2.2, 1.1, CELL - 0.12, trimC); mk(CELL, hh - 2.2 > 0 ? hh - 2.2 : 0.01, hh > 2.2 ? (hh + 2.2) / 2 : 2.2, CELL / 2, wallC);
+          mk(0.25, 2.2, 1.1, 0.12, trimC); mk(0.25, 2.2, 1.1, CELL - 0.12, trimC); mk(CELL, hh - 2.2 > 0 ? hh - 2.2 : 0.01, hh > 2.2 ? (hh + 2.2) / 2 : 2.2, CELL / 2, wc);
         }
       };
       if (!opts.inside) { build(H, lg); return; }
@@ -120,12 +131,21 @@ export function buildHouse(cfg, opts = {}) {
       build(H, tall); build(1.1, low);
       lg.userData.walls.push({ x: alongX ? x + CELL / 2 : x, z: alongX ? z : z + CELL / 2, tall, low, cut: false });
     };
-    for (let j = 0; j <= d; j++) for (let i = 0; i < w; i++) wall(x0 + i * CELL, z0 + j * CELL, true, hh_[j][i]);
-    for (let j = 0; j < d; j++) for (let i = 0; i <= w; i++) wall(x0 + i * CELL, z0 + j * CELL, false, vv_[j][i]);
-    for (const f of furn) furniture(lg, f, x0 + f.x * CELL + 1, z0 + f.z * CELL + 1, furn);
+    for (let j = 0; j <= D; j++) for (let i = 0; i < W; i++) wall(x0 + (ox + i) * CELL, z0 + (oz + j) * CELL, true, hh_[j][i]);
+    for (let j = 0; j < D; j++) for (let i = 0; i <= W; i++) wall(x0 + (ox + i) * CELL, z0 + (oz + j) * CELL, false, vv_[j][i]);
+    for (const f of furn) furniture(lg, f, x0 + (ox + f.x) * CELL + 1, z0 + (oz + f.z) * CELL + 1, furn);
     return lg;
   };
   g.userData.lv0 = level(cfg.h, cfg.v, cfg.furn, 0);
+  // The bunker: concrete floor and walls, a rectangle of the footprint dug three metres down.
+  if (cfg.down && cfg.sd) {
+    const D = cfg.down;
+    g.userData.lvm = level(D.h, D.v, D.furn, -LEVEL_H, D.w, D.d, D.x, D.z, '#8a8d92');
+    for (let j = 0; j < D.d; j++) for (let i = 0; i < D.w; i++) box(g.userData.lvm, CELL, 0.2, CELL, '#5d6066', x0 + (D.x + i) * CELL + 1, -0.1, z0 + (D.z + j) * CELL + 1);
+    box(g.userData.lvm, 60, 0.1, 60, '#26262a', 0, -0.25, 0);   // earth all round, so nothing shows through under the floor
+    g.userData.stairsDown = stairs(cfg, '#7a7d82', cfg.sd, true);
+    g.add(g.userData.stairsDown);
+  }
   // front door leaf seen from outside
   if (!opts.inside) { const dc = doorColumn(cfg); box(g, 1.5, 2.1, 0.08, '#4a2f1f', x0 + dc * CELL + 1, 1.05, z0 + d * CELL + 0.02); }
   // The garden (inside view only): a fence round the yard and the pool tiles. Tile (a, b) is centred at x = 2a, z = 2b + 0.5.
@@ -169,7 +189,7 @@ export function buildHouse(cfg, opts = {}) {
 // Walls on the camera's side of you are cut down to 1.1 m so you can always see in; the others stay tall.
 export function houseCut(g, camX, camZ, px, pz) {
   let cx = camX - px, cz = camZ - pz; const n = Math.hypot(cx, cz) || 1; cx /= n; cz /= n;
-  for (const lv of [g.userData.lv0, g.userData.lv1]) {
+  for (const lv of [g.userData.lv0, g.userData.lv1, g.userData.lvm]) {
     if (!lv || !lv.visible || !lv.userData.walls) continue;
     for (const w of lv.userData.walls) {
       const cut = (w.x - px) * cx + (w.z - pz) * cz > 0.4;
@@ -180,9 +200,13 @@ export function houseCut(g, camX, camZ, px, pz) {
 
 // Show only the floor you are standing on (inside view). The stairs and the ground slab stay visible.
 export function showLevel(g, lv) {
-  const a = g.userData.lv0, b = g.userData.lv1;
-  if (a) a.visible = lv === 0;
-  if (b) b.visible = lv === 1;
+  const u = g.userData;
+  if (u.lv0) u.lv0.visible = lv === 0;
+  if (u.lv1) u.lv1.visible = lv === 1;
+  if (u.lvm) u.lvm.visible = lv === -1;
+  if (u.slab0) u.slab0.visible = lv >= 0;
+  if (u.stairs) u.stairs.visible = lv >= 0;
+  if (u.stairsDown) u.stairsDown.visible = lv <= 0;
 }
 
 export function disposeHouse(g) { g.traverse((n) => { if (n.geometry && !boxes.has(n.geometry.__k) && n.geometry.type !== 'BoxGeometry') n.geometry.dispose(); }); }

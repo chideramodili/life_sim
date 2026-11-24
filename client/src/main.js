@@ -8,6 +8,7 @@ import { initChat } from './chatUi.js';
 import { initLook } from './settingsUi.js';
 import { initWorld } from './worldUi.js';
 import { initLife } from './lifeUi.js';
+import { initRobbery } from './robberyUi.js';
 import { initStaff } from './staffUi.js';
 import { initProps } from './propsUi.js';
 import { initProgress } from './progressUi.js';
@@ -30,10 +31,9 @@ import { initRace } from './raceUi.js';
 import { initSocial } from './socialUi.js';
 import { loadModel, whenModelReady, attachModel, animateModel, applyLook, detachModel } from './model.js';
 import { decodeLook2, DEFAULT_LOOK2 } from './person2.js';
-import { openCreator } from './creator.js';
-import { initAra, araData, syncAra, animateAra } from './araAvatar.js';
+import { initAra, araData, araParams, syncAra, animateAra, araCamera } from './araAvatar.js';
 import { openVip, finishPayment } from './vipUi.js';
-import { loadNpc } from './npc.js';
+import { loadNpc, upgradeToNpc, moveNpc, whenNpcReady } from './npc.js';
 import { initRadio } from './radio.js';
 import { initLaptops } from './laptopUi.js';
 import { initPhones } from './phoneUi.js';
@@ -76,6 +76,27 @@ const storyUi = initStory(socket);
 const chatUi = initChat(socket);
 const world = initWorld(socket);
 const life = initLife(socket);
+// The robber is a plain dark-clothed stranger who steps up to you during a street robbery, then runs or walks off.
+let robber = null;
+const removeRobber = () => { if (robber) { scene.remove(robber.g); robber = null; } };
+initRobbery(socket, {
+  start() {
+    removeRobber();
+    const me = avatars.get(myId); if (!me) return;
+    const g = new THREE.Group(), mk = (geo, col) => new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: col }));
+    const t = mk(new THREE.BoxGeometry(0.5, 0.65, 0.32), '#1b1b20'); t.position.y = 0.9;
+    const l = mk(new THREE.BoxGeometry(0.4, 0.55, 0.3), '#16161a'); l.position.y = 0.28;
+    const h = mk(new THREE.SphereGeometry(0.2, 8, 6), '#6b4630'); h.position.y = 1.42;
+    g.add(t, l, h);
+    const p = me.group.position, ry = me.group.rotation.y, fx = Math.sin(ry), fz = Math.cos(ry);
+    g.position.set(p.x + fx * 1.7, p.y, p.z + fz * 1.7);
+    g.rotation.y = Math.atan2(-fx, -fz);
+    scene.add(g);
+    whenNpcReady(() => { if (robber && robber.g === g) upgradeToNpc(g, { body: 'man', skin: '#6b4630', top: '#1b1b20', bottom: '#16161a', shoes: '#111111' }); });
+    robber = { g, mode: 'stand', t: 0, dx: fx, dz: fz };
+  },
+  end(res) { if (robber) { robber.mode = res.win ? 'flee' : 'leave'; robber.t = 0; } },
+});
 initStaff(socket);
 initProps(socket);
 initProgress(socket);
@@ -189,6 +210,8 @@ function applyDaylight() {
 
 // ---------- Rooms ----------
 let ground = null;
+let lastStreetCheck = 0, shownStreet = '', hood = null;
+socket.on('hood', (h) => { hood = h; });
 let district = null;   // the real-map area, when you are in it
 let grid = null;
 const decor = new THREE.Group();
@@ -446,9 +469,9 @@ function clearAvatars() {
 }
 
 let travelTable = {};
-socket.on('welcome', ({ id, username, travel, needs, actions, needLook }) => {
+socket.on('welcome', ({ id, username, travel, needs, actions, needAra }) => {
   myId = id;
-  if (needLook) setTimeout(firstLook, 400);
+  if (needAra) setTimeout(() => window.__openAra && window.__openAra(true), 400);   // no way to skip: everyone builds a 3D character
   travelTable = travel;
   $('player').textContent = username;
   buildNeeds(needs, actions);
@@ -501,7 +524,7 @@ socket.on('state', ({ room, players, cars, lvl, cops, ph }) => {
       avatars.set(p.id, a);
       const grp = a.group; const bd = p.b ? 'woman' : 'man'; const v2 = p.v2 ? decodeLook2(p.v2) : null; whenModelReady(() => attachModel(grp, bd, v2));
     }
-    a.lv = p.lv ? 1 : 0;
+    a.lv = p.lv === -1 ? -1 : p.lv ? 1 : 0;
     a.target.set(p.x, roomInfoNow && roomInfoNow.house ? heightAt(roomInfoNow.house, a.lv, p.x, p.z) : 0, p.z);
     const v2 = p.v2 ? decodeLook2(p.v2) : null;
     if (p.id === myId && v2) { myLook = v2; setPicGender(v2.g); }
@@ -964,37 +987,35 @@ let myLook = null;   // the new-generation look (set from the snapshot once chos
 // Editing later: the body (man or woman) is locked, because it was chosen when the account was made.
 // The 3D character creator is the avatar page, shown over the game. The game (not the page) sends the choice to the server.
 initAra((id) => socket.emit('araGet', id));
+araCamera(camera);
 socket.on('araData', (d) => { if (d && typeof d.id === 'string') araData(d.id, d.v, d.p); });
 {
   let frame = null;
   const closeFrame = () => { if (frame) { frame.remove(); frame = null; } };
-  const open3d = () => {
+  const ASSETS_TEST = new URLSearchParams(location.search).get('ara');   // tests only: self-hosted character data
+  const open3d = (required) => {
     if (frame) return;
-    frame = document.createElement('iframe'); frame.src = '/avatar-test.html?game=1';
+    frame = document.createElement('iframe'); frame.src = '/avatar-test.html?game=1' + (required === true ? '&req=1' : '') + (ASSETS_TEST ? '&local=' + encodeURIComponent(ASSETS_TEST) : '');
     frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:99999;background:#2b1b3d';
     document.body.appendChild(frame);
   };
+  // What the player owns of the premium creator items; the creator marks locked items and a Boutique purchase unlocks them at once.
+  let araShop = null;
+  const araShopForFrame = () => (araShop ? { owned: araShop.owned, vip: araShop.vip, price: Object.fromEntries(araShop.items.map((x) => [x.key, x.price])) } : null);
+  socket.on('araShop', (s) => { araShop = s; if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: 'ara-owned', shop: araShopForFrame() }, location.origin); });
   window.addEventListener('message', (e) => {
     if (e.origin !== location.origin || !e.data) return;
     if (e.data.type === 'ara-save') socket.emit('setAra', e.data.params);
-    else if (e.data.type === 'ara-classic') socket.emit('setAra', null);
-    else if (e.data.type === 'ara-close') closeFrame();
+    else if (e.data.type === 'ara-close') { if (!frame || !frame.src.includes('req=1')) closeFrame(); }
+    else if (e.data.type === 'ara-ready' && frame) { const p = araParams(myId); frame.contentWindow.postMessage({ type: 'ara-init', params: p || null, shop: araShopForFrame() }, location.origin); }
   });
-  const b = document.createElement('button'); b.id = 'ara3dBtn'; b.className = 'mini'; b.type = 'button'; b.textContent = '🧑‍🎨 3D character (new)';
-  $('lookEdit').after(b); b.addEventListener('click', open3d);
+  // The creator covers the game, so the answer from the server is shown inside it; a saved character closes it.
+  socket.on('araResult', (r) => { if (frame) frame.contentWindow.postMessage({ type: 'ara-result', msg: r && r.msg }, location.origin); if (r && r.ok) setTimeout(closeFrame, 500); });
+  window.__openAra = open3d;
+  const b = document.createElement('button'); b.id = 'ara3dBtn'; b.className = 'mini'; b.type = 'button'; b.textContent = '🧑‍🎨 Edit my character';
+  $('lookEdit').after(b); $('lookEdit').hidden = true; b.addEventListener('click', () => open3d(false));
   const v = document.createElement('button'); v.id = 'vipBtn'; v.className = 'mini'; v.type = 'button'; v.textContent = '⭐ VIP';
   b.after(v); v.addEventListener('click', () => openVip({ server: SERVER, getToken: () => token, getEmail: () => { const t = $('mailNow') ? $('mailNow').textContent : ''; return /@/.test(t) ? t : ''; } }));
-}
-$('lookEdit').addEventListener('click', () => openCreator({
-  title: 'Edit your character', initial: myLook, lockBody: true,
-  onSave: (l) => { myLook = l; socket.emit('setLook2', l); },
-}));
-// A brand-new account makes its character once, right after sign-up; it cannot be skipped.
-function firstLook() {
-  openCreator({
-    title: 'Create your character', initial: myLook, required: true,
-    onSave: (l) => { myLook = l; socket.emit('setLook2', l); },
-  });
 }
 async function submitAuth() {
   const username = $('user').value.trim();
@@ -1355,9 +1376,9 @@ function followMe(dt) {
   if (!roomInfoNow) return;
   // A house with an upper floor: show only the floor you are on, lift the camera with you, and tap on that floor.
   if (roomInfoNow.house && me) interior.houseCut(camera.position.x, camera.position.z, me.group.position.x, me.group.position.z);
-  if (roomInfoNow.house && roomInfoNow.house.st) {
-    const want = me && me.lv ? LEVEL_H : 0;
-    interior.houseLevel(me && me.lv ? 1 : 0);
+  if (roomInfoNow.house && (roomInfoNow.house.st || roomInfoNow.house.sd)) {
+    const want = me && me.lv ? me.lv * LEVEL_H : 0;
+    interior.houseLevel(me ? me.lv : 0);
     const dy = (want - houseCamY) * Math.min(1, dt * 4);
     if (Math.abs(dy) > 0.0005) { houseCamY += dy; camera.position.y += dy; controls.target.y += dy; }
     floor.constant = -houseCamY;
@@ -1600,7 +1621,7 @@ renderer.setAnimationLoop(() => {
       const inCar = a.veh && a.vehKind === 'car' && a.vehModel;
       if (inCar) a.group.userData.seat = driverSeat(a.vehModel);
       animateModel(a.group, dt, a.speed, onBike || inCar ? a.ry : a.heading, a.working && !onBike && !inCar, tnow, onBike ? 'bike' : inCar ? 'car' : a.sit && !a.veh, onBike || inCar ? 0 : a.exercise || 0);
-      animateAra(a.group, dt, a.speed, onBike || inCar ? a.ry : a.heading, a.working && !onBike && !inCar, onBike ? false : inCar ? 'car' : a.sit && !a.veh, a.lying);
+      animateAra(a.group, dt, a.speed, onBike || inCar ? a.ry : a.heading, a.working && !onBike && !inCar, onBike ? false : inCar ? 'car' : a.sit && !a.veh, a.lying || (!a.sit && (a.exercise === 9 || a.exercise === 10)), currentRoom === 'home' || currentRoom === 'friendhome' ? furniture.surfaceAt(a.group.position.x, a.group.position.z) : null);
     }
     if (a.veh) {
       { const dx = a.group.position.x - a.veh.position.x, dz = a.group.position.z - a.veh.position.z; const dd = Math.hypot(dx, dz); if (dd > 0.001 && dd < 5) spinWheels(a.veh, dd * (dx * Math.sin(a.veh.rotation.y) + dz * Math.cos(a.veh.rotation.y) >= 0 ? 1 : -1)); }
@@ -1613,6 +1634,18 @@ renderer.setAnimationLoop(() => {
   updateDoors(dt);
   interior.update(dt, world.daylight());
   if (district) district.update(camera.position.x, camera.position.z);
+  if (robber) {
+    const me2 = avatars.get(myId);
+    if (!me2 || currentRoom !== 'street') removeRobber();
+    else if (robber.mode === 'stand') { robber.g.rotation.y = Math.atan2(me2.group.position.x - robber.g.position.x, me2.group.position.z - robber.g.position.z); moveNpc(robber.g, dt, 0); }
+    else {
+      robber.t += dt; const sp = robber.mode === 'flee' ? 4.2 : 1.5;
+      robber.g.position.x += robber.dx * sp * dt; robber.g.position.z += robber.dz * sp * dt;
+      robber.g.rotation.y = Math.atan2(robber.dx, robber.dz); moveNpc(robber.g, dt, sp);
+      if (robber.t > 4) removeRobber();
+    }
+  }
+  { const t = performance.now(); if (t - lastStreetCheck > 300) { lastStreetCheck = t; const me2 = avatars.get(myId); let nm = ''; if (me2 && !cabin.active) { const p = me2.group.position; nm = district ? district.streetAt(p.x, p.z) : street && roomInfoNow && roomInfoNow.city ? street.streetAt(p.x, p.z) : ''; } const tx = (nm ? '📍 ' + nm : '') + (hood ? (nm ? ' · ' : '') + '🛡 ' + hood.cat : ''); if (tx !== shownStreet) { shownStreet = tx; const el = $('streetName'); if (tx) { el.textContent = tx; el.title = hood ? hood.name + ' · security ' + hood.score + '/100' : ''; } el.classList.toggle('on', Boolean(tx)); } } }
   if (street) { street.setViewer(camera.position.x, camera.position.z); street.setPeople([...avatars.values()].filter((a) => a.group.visible || a.veh).map((a) => (a.veh ? a.veh.position : a.group.position))); street.update(dt); }
   updateCops(dt, performance.now() / 1000);
   walkInput.update();

@@ -41,3 +41,23 @@ export function premiumUsed(p) {
   for (const id of p.tattoos || []) chk('tattoos', id);
   return out;
 }
+
+// ---------- Prices: premium creator items are unlocked in the Boutique (3D Styles) ----------
+const BASE_PRICE = { hair: 8000, facialHair: 6000, outfit: 30000, top: 10000, jacket: 25000, bottom: 12000, shoes: 15000, hat: 8000, earrings: 6000, accessories: 12000, tattoos: 20000 };
+const LUXURY = /gold|cuban|pearl|coral|aviators|sunglasses|gele|elegantsuit|wedding|couture/;
+export const GROUP_LABEL = { hair: 'Hair', facialHair: 'Facial hair', outfit: 'Outfits', top: 'Tops', jacket: 'Jackets', bottom: 'Bottoms', shoes: 'Shoes', hat: 'Hats', earrings: 'Earrings', accessories: 'Accessories', tattoos: 'Tattoos' };
+export const priceOf = (k, id) => (BASE_PRICE[k] || 10000) * (LUXURY.test(id) ? 3 : 1);
+const nice = (l) => l.replace(/(Elegant|Casual|Work)suit/g, '$1 Suit').replace(/([A-Za-z])(\d+)$/, '$1 $2');
+const ALL = [];
+for (const k of Object.keys(BASE_PRICE)) for (const it of CAT[k] || []) if (it.prem) ALL.push({ k, id: it.id, label: nice(it.label), group: GROUP_LABEL[k], price: priceOf(k, it.id), key: `${k}:${it.id}` });
+export const PREMIUM_ITEMS = ALL;
+export const PREMIUM_BY_KEY = new Map(ALL.map((x) => [x.key, x]));
+// The premium items a character uses, as "category:id" keys.
+export function premiumKeys(p) {
+  const out = [];
+  const chk = (k, id) => { if (PREMIUM_BY_KEY.has(`${k}:${id}`)) out.push(`${k}:${id}`); };
+  for (const k of ['hair', 'facialHair', 'outfit', 'top', 'jacket', 'bottom', 'shoes', 'hat', 'earrings']) chk(k, p[k]);
+  for (const id of p.accessories || []) chk('accessories', id);
+  for (const id of p.tattoos || []) chk('tattoos', id);
+  return out;
+}

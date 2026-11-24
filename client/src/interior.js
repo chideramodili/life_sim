@@ -119,7 +119,7 @@ export function createInterior(scene) {
   let owned = []; // things to dispose when the room changes
   let current = null;
   let propsGroup = null;
-  let houseGroup = null;
+  let houseGroup = null, groundMeshes = [];
   let solids = [];   // furniture boxes, so wandering customers walk around them
   const inSolid = (x, z) => solids.some((b) => x > b[0] - 0.3 && x < b[2] + 0.3 && z > b[1] - 0.3 && z < b[3] + 0.3);
 
@@ -700,16 +700,16 @@ export function createInterior(scene) {
       root.visible = true;
       const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: '#4f7a3a', roughness: 1 }));
       ground.rotation.x = -Math.PI / 2; ground.position.y = -0.03; root.add(ground);
-      owned.push(ground.geometry, ground.material);
+      owned.push(ground.geometry, ground.material); groundMeshes = [ground];
       const yard = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshStandardMaterial({ color: '#8a8478', roughness: 1 }));
       yard.rotation.x = -Math.PI / 2; yard.position.y = -0.02; root.add(yard);
-      owned.push(yard.geometry, yard.material);
+      owned.push(yard.geometry, yard.material); groundMeshes.push(yard);
       houseGroup = buildHouse(cfg, { inside: true }); root.add(houseGroup); showLevel(houseGroup, 0);
       propsGroup = null; solids = [];
     },
     // Which floor of a player-built house is drawn (0 ground, 1 upper).
     houseCut(cx, cz, px, pz) { if (houseGroup) houseCut(houseGroup, cx, cz, px, pz); },
-    houseLevel(lv) { if (houseGroup) showLevel(houseGroup, lv); },
+    houseLevel(lv) { if (houseGroup) showLevel(houseGroup, lv); for (const m of groundMeshes) m.visible = lv >= 0; },
     // Closing time: customers (not staff) head for the door and leave.
     closeUp() { roomOpenForVisits = false; for (const f of figures) { if (!f.target) continue; if (f.kind === 'away') f.kind = 'gone'; else if (['wander', 'idle', 'exit', 'enter'].includes(f.kind)) f.kind = 'leave'; } },
     // The floor space the props take up, as [x0, z0, x1, z1] boxes. Used once to build the server's furniture collision list.

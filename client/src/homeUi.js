@@ -49,6 +49,45 @@ export function initHome(socket, hooks = {}) {
   const PRICES = [['any', 'Any price', () => true], ['low', 'Under ₦50,000', (c) => c.cost < 50000], ['mid', '₦50,000 to ₦150,000', (c) => c.cost >= 50000 && c.cost <= 150000], ['high', 'Over ₦150,000', (c) => c.cost > 150000]];
   const view = { group: 'all', q: '', price: 'any', multi: false, picked: new Set(), searchOpen: false, color: 0 };
   const stars = (c) => 1 + Math.round((c.tier / Math.max(1, c.tiers - 1)) * 2);
+  function paintMine(here) {
+    const mine = $('storeMine');
+    mine.replaceChildren();
+    if (!info.items.length) mine.append(el('div', 'fine', 'You do not own any furniture yet.'));
+    for (const it of info.items) {
+      const row = el('div', 'person');
+      const d = def(it.id);
+      row.append(el('div', 'skillName', `${d.label}${it.placed ? '' : ' (not placed)'}`));
+      const b = el('button', 'mini', `Sell ${naira(Math.floor(d.cost * info.sellBack))}`);
+      b.disabled = !here;
+      b.addEventListener('click', () => socket.emit('homeSell', it.uid));
+      row.append(b);
+      mine.append(row);
+    }
+  }
+
+  // Furniture for houses you build: bought here into your stock, placed in the House Builder.
+  let hs = null;
+  socket.on('houseStock', (d) => { hs = d; storeSig = ''; paintStore(); });
+  function housePanel(here) {
+    const box = el('div', 'catGrid');
+    box.id = 'houseStock';
+    if (!hs) { box.append(el('div', 'fine', 'Loading…')); return box; }
+    box.append(el('div', 'fine', `${here ? '' : 'Visit the Home Store to buy. '}These go in houses you build (House Builder). The builder only charges for walls, doors, floors and so on. Selling back pays half.`));
+    for (const f of hs.list) {
+      const own = hs.stock[f.k] || 0, used = hs.used[f.k] || 0;
+      const card = el('div', 'catCard');
+      card.dataset.k = f.k;
+      card.append(el('div', 'catPic', f.icon), el('div', 'catName', f.label), el('div', 'catPrice', naira(f.price)), el('div', 'catTag', own ? `Own ${own} (${used} placed)` : 'None yet'));
+      const buy = el('button', 'mini hot', 'Buy'); buy.disabled = !here;
+      buy.addEventListener('click', (e) => { e.stopPropagation(); socket.emit('houseStockBuy', { k: f.k, n: 1 }); });
+      const sell = el('button', 'mini', `Sell ${naira(Math.floor(f.price * hs.back))}`); sell.disabled = !here || own - used <= 0;
+      sell.addEventListener('click', (e) => { e.stopPropagation(); socket.emit('houseStockSell', { k: f.k }); });
+      card.append(buy, sell);
+      box.append(card);
+    }
+    return box;
+  }
+
   function paintStore() {
     if (!info) return;
     const sig = JSON.stringify([info.catalog, info.items.map((i) => [i.uid, i.id]), info.where, view.group, view.q, view.price, view.multi, [...view.picked], view.searchOpen]);
@@ -64,12 +103,14 @@ export function initHome(socket, hooks = {}) {
     const chip = (id, text) => {
       const b = el('button', `catChip${view.group === id ? ' on' : ''}`, text);
       b.dataset.group = id;
-      b.addEventListener('click', () => { view.group = id; storeSig = ''; paintStore(); });
+      b.addEventListener('click', () => { view.group = id; if (id === 'houses') socket.emit('houseStockGet'); storeSig = ''; paintStore(); });
       return b;
     };
     chips.append(chip('all', 'All'));
     for (const g of info.groups) chips.append(chip(g.id, g.label));
+    chips.append(chip('houses', '🏗️ For built houses'));
     body.append(chips);
+    if (view.group === 'houses') { body.append(housePanel(here)); paintMine(here); return; }
 
     const filters = el('div', 'catFilters');
     const price = el('select', 'catSelect');
@@ -149,19 +190,7 @@ export function initHome(socket, hooks = {}) {
       body.append(bar);
     }
 
-    const mine = $('storeMine');
-    mine.replaceChildren();
-    if (!info.items.length) mine.append(el('div', 'fine', 'You do not own any furniture yet.'));
-    for (const it of info.items) {
-      const row = el('div', 'person');
-      const d = def(it.id);
-      row.append(el('div', 'skillName', `${d.label}${it.placed ? '' : ' (not placed)'}`));
-      const b = el('button', 'mini', `Sell ${naira(Math.floor(d.cost * info.sellBack))}`);
-      b.disabled = !here;
-      b.addEventListener('click', () => socket.emit('homeSell', it.uid));
-      row.append(b);
-      mine.append(row);
-    }
+    paintMine(here);
   }
 
   // ----- Decorate -----

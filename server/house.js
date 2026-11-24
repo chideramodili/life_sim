@@ -1,3 +1,4 @@
+import { cleanSec, emptySec, isEmpty as secEmpty } from './security.js';
 // Adulthood: player-built houses. Rules only (no network, no database), like race.js and rent.js.
 // A house is a small grid: every cell is 2 m x 2 m. Between cells (and around the outside) there are "edges", and each edge is
 // nothing, a wall, a door or a window. A house is saved as a short piece of data (see validate), never as a 3D model, and the browser
@@ -8,6 +9,10 @@
 //  Optional second floor: `up` has the same size as the ground floor (so the same h / v / furn layout) and `st` is the staircase. The
 //  stairs start in cell (st.x, st.z), climb over two cells in direction st.r (0 north, 1 east, 2 south, 3 west) and come out on the
 //  upper floor in the cell just past them (the landing). The upper floor has a hole over the two stair cells.
+//  Optional bunker (basement): `down` = { x, z, w, d, h, v, furn } is a rectangle of the house footprint dug out underground (its walls and
+//  furniture use coordinates local to that rectangle) and `sd` = { x, z, r } the stairs DOWN, in ground-floor coordinates: they start in
+//  cell (sd.x, sd.z), descend over two cells in direction sd.r and come out in the basement cell just past them. You step onto them from
+//  the ground-floor cell behind (the head). The basement is sealed: its outer walls are solid, no doors or windows.
 //  h[j][i]  the edge running along the x direction at the top of row j (j = 0..d), column i (0..w-1)   -> h[0] is the BACK, h[d] the FRONT
 //  v[j][i]  the edge running along the z direction at the left of column i (i = 0..w), row j (0..d-1)
 //  The front (south, h[d]) is the side with the street door.
@@ -25,7 +30,7 @@ export const FLOORS = {
   tile: { label: 'Tiles', cell: 2200 },
   carpet: { label: 'Carpet', cell: 1500 },
 };
-export const PRICES = { wallOuter: 3500, wallInner: 2200, door: 8000, window: 5000, stairs: 60000, slab: 3000 };
+export const PRICES = { wallOuter: 3500, wallInner: 2200, door: 8000, window: 5000, stairs: 60000, slab: 3000, dig: 8000, stairsDown: 70000 };
 export const LEVEL_H = 3.2;       // height of the upper floor above the ground floor (a 3 m wall plus a 0.2 m slab)
 export const STAIR_UP = 0.7, STAIR_DOWN = 0.3;   // how far along the stairs (0..1) you change floor
 export const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
@@ -49,6 +54,8 @@ export const FURN = {
   rug:      { label: 'Rug', price: 3000, solid: false, icon: '🟫' },
   plant:    { label: 'Plant', price: 2500, solid: false, icon: '🪴' },
   lamp:     { label: 'Floor lamp', price: 3500, solid: false, icon: '💡' },
+  bunk:     { label: 'Bunk bed', price: 18000, solid: true, icon: '🛏️' },
+  supplies: { label: 'Supply shelf (food and water)', price: 12000, solid: true, icon: '🥫' },
   armchair: { label: 'Armchair', price: 12000, solid: true, icon: '💺' },
   coffee:   { label: 'Coffee table', price: 6000, solid: false, icon: '☕' },
   shelf:    { label: 'Bookshelf', price: 11000, solid: true, icon: '📚' },
@@ -97,13 +104,13 @@ export function sanitize(raw) {
   const h = grid(d + 1, w, 0), v = grid(d, w + 1, 0);
   for (let j = 0; j <= d; j++) for (let i = 0; i < w; i++) h[j][i] = edge(raw.h && raw.h[j] && raw.h[j][i]);
   for (let j = 0; j < d; j++) for (let i = 0; i <= w; i++) v[j][i] = edge(raw.v && raw.v[j] && raw.v[j][i]);
-  const cleanFurn = (list, skip, upper) => {
+  const cleanFurn = (list, skip, upper, W = w, D = d) => {
     const out = [], used = new Set(skip);
     for (const f of Array.isArray(list) ? list.slice(0, LIMITS.maxFurn) : []) {
       if (!f || typeof f.k !== 'string' || !Object.hasOwn(FURN, f.k)) continue;
       if (upper && FURN[f.k].groundOnly) continue;      // pools only on the ground floor
       const x = Math.floor(Number(f.x)), z = Math.floor(Number(f.z));
-      if (!(x >= 0 && x < w && z >= 0 && z < d) || used.has(`${x},${z}`)) continue;
+      if (!(x >= 0 && x < W && z >= 0 && z < D) || used.has(`${x},${z}`)) continue;
       used.add(`${x},${z}`);
       out.push({ k: f.k, x, z, r: f.k === 'pool' ? 0 : clampInt(f.r, 0, 3) });
     }
@@ -125,10 +132,32 @@ export function sanitize(raw) {
       up = { h: uh, v: uv, furn: [] };
     }
   }
-  const stairCells = st ? [`${st.x},${st.z}`, `${st.x + DIRS[st.r][0]},${st.z + DIRS[st.r][1]}`] : [];
-  const furn = cleanFurn(raw.furn, stairCells);
-  if (up) { up.furn = cleanFurn(raw.up.furn, stairCells, true); }
+  const cellsOf = (r) => (r ? [`${r.x},${r.z}`, `${r.x + DIRS[r.r][0]},${r.z + DIRS[r.r][1]}`] : []);
+  // The bunker: a rectangle inside the house footprint, and stairs down whose two cells and landing are all inside it.
+  let down = null, sd = null;
+  if (raw.down && typeof raw.down === 'object' && raw.sd && typeof raw.sd === 'object') {
+    const bx = Math.floor(Number(raw.down.x)), bz = Math.floor(Number(raw.down.z)), bw = Math.floor(Number(raw.down.w)), bd = Math.floor(Number(raw.down.d));
+    const sx = Math.floor(Number(raw.sd.x)), sz = Math.floor(Number(raw.sd.z)), sr = clampInt(raw.sd.r, 0, 3), [dx, dz] = DIRS[sr];
+    const inR = (x, z) => x >= bx && x < bx + bw && z >= bz && z < bz + bd, inG = (x, z) => x >= 0 && x < w && z >= 0 && z < d;
+    if (bx >= 0 && bz >= 0 && bw >= 1 && bd >= 1 && bx + bw <= w && bz + bd <= d && inR(sx, sz) && inR(sx + dx, sz + dz) && inR(sx + 2 * dx, sz + 2 * dz) && inG(sx - dx, sz - dz)) {
+      sd = { x: sx, z: sz, r: sr };
+      const dh = grid(bd + 1, bw, 0), dv = grid(bd, bw + 1, 0);
+      for (let j = 0; j <= bd; j++) for (let i = 0; i < bw; i++) dh[j][i] = edge(raw.down.h && raw.down.h[j] && raw.down.h[j][i]);
+      for (let j = 0; j < bd; j++) for (let i = 0; i <= bw; i++) dv[j][i] = edge(raw.down.v && raw.down.v[j] && raw.down.v[j][i]);
+      // underground: the outside is solid wall, no doors, no windows
+      for (let i = 0; i < bw; i++) { dh[0][i] = EDGE.WALL; dh[bd][i] = EDGE.WALL; }
+      for (let j = 0; j < bd; j++) { dv[j][0] = EDGE.WALL; dv[j][bw] = EDGE.WALL; }
+      down = { x: bx, z: bz, w: bw, d: bd, h: dh, v: dv, furn: [] };
+    }
+  }
+  const furn = cleanFurn(raw.furn, [...cellsOf(st), ...cellsOf(sd)]);
+  if (up) { up.furn = cleanFurn(raw.up.furn, cellsOf(st), true); }
   if (st) { clearBetween(h, v, st); clearBetween(up.h, up.v, st); }
+  if (sd) {
+    const loc = { x: sd.x - down.x, z: sd.z - down.z, r: sd.r };
+    clearBetween(h, v, sd); clearBetween(down.h, down.v, loc);
+    down.furn = cleanFurn(raw.down.furn, cellsOf(loc), true, down.w, down.d);
+  }
   const m = raw.mats && typeof raw.mats === 'object' ? raw.mats : {};
   const roof = raw.roof && typeof raw.roof === 'object' ? raw.roof : {};
   const out = {
@@ -139,6 +168,7 @@ export function sanitize(raw) {
     h, v, furn,
   };
   if (up) { out.up = up; out.st = st; }
+  if (down) { out.down = down; out.sd = sd; }
   // garden pool tiles (dropped if they would sit on the house itself)
   const yard = [], seenT = new Set();
   const door0 = h[d].findIndex((e) => e === EDGE.DOOR), fx0 = -(2 * door0 + 1), fz0 = FRONT_Z - d * CELL;
@@ -161,35 +191,43 @@ function clearBetween(h, v, st) {
   else h[Math.max(st.z, st.z + dz)][st.x] = EDGE.NONE;
 }
 
-// Where the stairs are in the room, and how far along them (0 bottom .. 1 top) a point is; -1 when you are not on them.
-export function stairRect(cfg) {
-  const g = geom(cfg), { x, z, r } = cfg.st, [dx, dz] = DIRS[r];
+// Where a staircase is in the room, and how far along it (0 at the end you step on .. 1 at the far end) a point is; -1 when you are not on it.
+// `rec` is cfg.st (stairs up) or cfg.sd (stairs down); t runs in the stairs' own direction r.
+export function stairRect(cfg, rec = cfg.st) {
+  const g = geom(cfg), { x, z, r } = rec, [dx, dz] = DIRS[r];
   const ax = g.x0 + x * CELL, az = g.z0 + z * CELL, bx = ax + dx * CELL, bz = az + dz * CELL;
   return { x0: Math.min(ax, bx), z0: Math.min(az, bz), x1: Math.max(ax, bx) + CELL, z1: Math.max(az, bz) + CELL, dx, dz };
 }
-export function stairT(cfg, px, pz) {
-  if (!cfg.st) return -1;
-  const q = stairRect(cfg);
+export function stairT(cfg, px, pz, rec = cfg.st) {
+  if (!rec) return -1;
+  const q = stairRect(cfg, rec);
   if (px < q.x0 || px > q.x1 || pz < q.z0 || pz > q.z1) return -1;
   if (q.dx > 0) return (px - q.x0) / (q.x1 - q.x0);
   if (q.dx < 0) return (q.x1 - px) / (q.x1 - q.x0);
   if (q.dz > 0) return (pz - q.z0) / (q.z1 - q.z0);
   return (q.z1 - pz) / (q.z1 - q.z0);
 }
-// Which floor you are on after a step: climbing past 0.7 puts you upstairs, going down past 0.3 puts you back on the ground floor.
+// Which floor you are on after a step (1 upper, 0 ground, -1 bunker): going far enough along a staircase changes floor, coming back changes it back.
 export function levelAfter(cfg, lv, px, pz) {
-  if (!cfg.st) return 0;
-  const t = stairT(cfg, px, pz);
-  if (t < 0) return lv;
-  if (lv === 0 && t >= STAIR_UP) return 1;
-  if (lv === 1 && t <= STAIR_DOWN) return 0;
+  if (cfg.st && lv >= 0) {
+    const t = stairT(cfg, px, pz, cfg.st);
+    if (t >= 0) { if (lv === 0 && t >= STAIR_UP) return 1; if (lv === 1 && t <= STAIR_DOWN) return 0; return lv; }
+  }
+  if (cfg.sd && lv <= 0) {
+    const t = stairT(cfg, px, pz, cfg.sd);
+    if (t >= 0) { if (lv === 0 && t >= STAIR_UP) return -1; if (lv === -1 && t <= STAIR_DOWN) return 0; return lv; }
+  }
   return lv;
 }
-// How high above the ground floor you stand: on the stairs it follows the steps, elsewhere it is the floor you are on.
+// How high above the ground floor you stand: on the stairs it follows the steps (down is negative), elsewhere it is the floor you are on.
 export function heightAt(cfg, lv, px, pz) {
-  const t = cfg.st ? stairT(cfg, px, pz) : -1;
-  return t >= 0 ? t * LEVEL_H : lv * LEVEL_H;
+  if (cfg.st && lv >= 0) { const t = stairT(cfg, px, pz, cfg.st); if (t >= 0) return t * LEVEL_H; }
+  if (cfg.sd && lv <= 0) { const t = stairT(cfg, px, pz, cfg.sd); if (t >= 0) return -t * LEVEL_H; }
+  return lv * LEVEL_H;
 }
+// The bunker: how many squares, and how many people it holds (the owner counts).
+export const bunkerCells = (cfg) => (cfg.down ? cfg.down.w * cfg.down.d : 0);
+export const bunkerCapacity = (cfg) => { const n = bunkerCells(cfg); return n <= 0 ? 0 : n <= 4 ? 2 : n <= 8 ? 4 : n <= 14 ? 6 : 8; };
 
 const isPerimH = (j, d) => j === 0 || j === d;
 const isPerimV = (i, w) => i === 0 || i === w;
@@ -215,17 +253,25 @@ export function validate(raw, maxW = LIMITS.maxW, maxD = LIMITS.maxD) {
   // The door must be near enough to the middle that the whole house fits in the room.
   if (2 * front + 1 > 9.5 || 2 * (w - front) - 1 > 9.5) return { ok: false, why: 'Move the front door closer to the middle of the front wall.', cfg };
   // The stairs: both cells and the foot of the stairs must be free, and the foot must open onto the room.
-  const stairSet = new Set(), isStair = (i, j) => stairSet.has(`${i},${j}`);
-  let foot = null, landing = null;
+  const stSet = new Set(), sdSet = new Set(), isStair = (i, j) => stSet.has(`${i},${j}`) || sdSet.has(`${i},${j}`);
+  let foot = null, landing = null, head = null;
   if (cfg.st) {
     const [dx, dz] = DIRS[cfg.st.r];
-    stairSet.add(`${cfg.st.x},${cfg.st.z}`); stairSet.add(`${cfg.st.x + dx},${cfg.st.z + dz}`);
+    stSet.add(`${cfg.st.x},${cfg.st.z}`); stSet.add(`${cfg.st.x + dx},${cfg.st.z + dz}`);
     foot = { x: cfg.st.x - dx, z: cfg.st.z - dz }; landing = { x: cfg.st.x + 2 * dx, z: cfg.st.z + 2 * dz };
     if (foot.x < 0 || foot.z < 0 || foot.x >= w || foot.z >= d) return { ok: false, why: 'The stairs need a free square at the bottom to step onto. Move them or turn them round.', cfg };
-    if (isStair(front, d - 1)) return { ok: false, why: 'The stairs cannot start right behind the front door. Move them.', cfg };
     const fe = dx !== 0 ? v[cfg.st.z][Math.max(cfg.st.x, foot.x)] : h[Math.max(cfg.st.z, foot.z)][cfg.st.x];
     if (!open(fe)) return { ok: false, why: 'There is a wall at the bottom of the stairs. Open it up (or use a door) so you can walk onto them.', cfg };
   }
+  if (cfg.sd) {
+    const [dx, dz] = DIRS[cfg.sd.r];
+    sdSet.add(`${cfg.sd.x},${cfg.sd.z}`); sdSet.add(`${cfg.sd.x + dx},${cfg.sd.z + dz}`);
+    head = { x: cfg.sd.x - dx, z: cfg.sd.z - dz };
+    if ([...sdSet].some((k) => stSet.has(k)) || (foot && sdSet.has(`${foot.x},${foot.z}`)) || stSet.has(`${head.x},${head.z}`)) return { ok: false, why: 'The stairs up and the stairs down are in each other\'s way. Move one of them.', cfg };
+    const he = dx !== 0 ? v[cfg.sd.z][Math.max(cfg.sd.x, head.x)] : h[Math.max(cfg.sd.z, head.z)][cfg.sd.x];
+    if (!open(he)) return { ok: false, why: 'There is a wall at the top of the stairs down. Open it up (or use a door) so you can walk onto them.', cfg };
+  }
+  if (isStair(front, d - 1)) return { ok: false, why: 'The stairs cannot start right behind the front door. Move them.', cfg };
   // Every cell must be reachable from the door (no sealed rooms). The stair cells are only entered from their foot.
   const seen = grid(d, w, false), q = [[front, d - 1]];
   seen[d - 1][front] = true;
@@ -236,6 +282,8 @@ export function validate(raw, maxW = LIMITS.maxW, maxD = LIMITS.maxD) {
   }
   for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) if (!seen[j][i] && !isStair(i, j)) return { ok: false, why: `One of the rooms cannot be reached (row ${j + 1}, column ${i + 1}). Put a door or an opening in the wall so you can walk in.`, cfg };
   if (cfg.st && !seen[foot.z][foot.x]) return { ok: false, why: 'The foot of the stairs cannot be reached from the front door.', cfg };
+  if (cfg.sd && !seen[head.z][head.x]) return { ok: false, why: 'The top of the stairs down cannot be reached from the front door.', cfg };
+  if (cfg.sd) for (const f of cfg.furn) if (FURN[f.k].solid && f.x === head.x && f.z === head.z) return { ok: false, why: 'Keep the square at the top of the stairs down free of big furniture.', cfg };
   // Furniture must not block the front door cell or the only path into a room: keep it simple, the door cell stays free of solid items.
   for (const f of cfg.furn) if (FURN[f.k].solid && f.x === front && f.z === d - 1) return { ok: false, why: 'Keep the cell just inside the front door free of big furniture.', cfg };
   if (cfg.st) {
@@ -248,11 +296,25 @@ export function validate(raw, maxW = LIMITS.maxW, maxD = LIMITS.maxD) {
     us[landing.z][landing.x] = true;
     while (uq.length) {
       const [i, j] = uq.pop();
-      const go = (ni, nj, e) => { if (ni < 0 || nj < 0 || ni >= w || nj >= d || us[nj][ni] || !open(e) || isStair(ni, nj)) return; us[nj][ni] = true; uq.push([ni, nj]); };
+      const go = (ni, nj, e) => { if (ni < 0 || nj < 0 || ni >= w || nj >= d || us[nj][ni] || !open(e) || stSet.has(`${ni},${nj}`)) return; us[nj][ni] = true; uq.push([ni, nj]); };
       go(i, j - 1, uh[j][i]); go(i, j + 1, uh[j + 1][i]); go(i - 1, j, uv[j][i]); go(i + 1, j, uv[j][i + 1]);
     }
-    for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) if (!us[j][i] && !isStair(i, j)) return { ok: false, why: `Upstairs, one of the rooms cannot be reached (row ${j + 1}, column ${i + 1}). Put a door or an opening in the wall.`, cfg };
+    for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) if (!us[j][i] && !stSet.has(`${i},${j}`)) return { ok: false, why: `Upstairs, one of the rooms cannot be reached (row ${j + 1}, column ${i + 1}). Put a door or an opening in the wall.`, cfg };
     for (const f of cfg.up.furn) if (FURN[f.k].solid && f.x === landing.x && f.z === landing.z) return { ok: false, why: 'Keep the square at the top of the stairs free of big furniture.', cfg };
+  }
+  if (cfg.sd) {
+    // The bunker: every room reachable from the foot of the stairs, and the landing kept free.
+    const D = cfg.down, [dx, dz] = DIRS[cfg.sd.r], lx = cfg.sd.x - D.x, lz = cfg.sd.z - D.z;
+    const land = { x: lx + 2 * dx, z: lz + 2 * dz }, local = (i, j) => (i === lx && j === lz) || (i === lx + dx && j === lz + dz);
+    const bs = grid(D.d, D.w, false), bq = [[land.x, land.z]];
+    bs[land.z][land.x] = true;
+    while (bq.length) {
+      const [i, j] = bq.pop();
+      const go = (ni, nj, e) => { if (ni < 0 || nj < 0 || ni >= D.w || nj >= D.d || bs[nj][ni] || !open(e) || local(ni, nj)) return; bs[nj][ni] = true; bq.push([ni, nj]); };
+      go(i, j - 1, D.h[j][i]); go(i, j + 1, D.h[j + 1][i]); go(i - 1, j, D.v[j][i]); go(i + 1, j, D.v[j][i + 1]);
+    }
+    for (let j = 0; j < D.d; j++) for (let i = 0; i < D.w; i++) if (!bs[j][i] && !local(i, j)) return { ok: false, why: `In the bunker, one of the rooms cannot be reached (row ${j + 1}, column ${i + 1}). Put a door or an opening in the wall.`, cfg };
+    for (const f of D.furn) if (FURN[f.k].solid && f.x === land.x && f.z === land.z) return { ok: false, why: 'Keep the square at the foot of the bunker stairs free of big furniture.', cfg };
   }
   return { ok: true, why: '', cfg, cost: costOf(cfg) };
 }
@@ -260,12 +322,12 @@ export function validate(raw, maxW = LIMITS.maxW, maxD = LIMITS.maxD) {
 // What the house costs, itemised.
 export function costOf(cfg) {
   const { w, d, h, v } = cfg, cells = w * d;
-  const parts = { foundation: cells * FOUNDATIONS[cfg.found].cell, roof: cells * ROOFS[cfg.roof.t].cell, floor: cells * FLOORS[cfg.mats.floor].cell, walls: 0, doors: 0, windows: 0, furniture: 0, upper: 0, stairs: 0, garden: (cfg.yard ? cfg.yard.length : 0) * GARDEN.tile };
+  const parts = { foundation: cells * FOUNDATIONS[cfg.found].cell, roof: cells * ROOFS[cfg.roof.t].cell, floor: cells * FLOORS[cfg.mats.floor].cell, walls: 0, doors: 0, windows: 0, furnitureValue: 0, upper: 0, stairs: 0, basement: 0, bunkerStairs: 0, garden: (cfg.yard ? cfg.yard.length : 0) * GARDEN.tile };
   const edge = (e, outer) => { if (e === EDGE.WALL) parts.walls += outer ? PRICES.wallOuter : PRICES.wallInner; else if (e === EDGE.DOOR) { parts.doors += PRICES.door; } else if (e === EDGE.WINDOW) { parts.windows += PRICES.window; } };
   const level = (hh, vv, list) => {
     for (let j = 0; j <= d; j++) for (let i = 0; i < w; i++) edge(hh[j][i], isPerimH(j, d));
     for (let j = 0; j < d; j++) for (let i = 0; i <= w; i++) edge(vv[j][i], isPerimV(i, w));
-    for (const f of list) parts.furniture += FURN[f.k].price;
+    for (const f of list) parts.furnitureValue += FURN[f.k].price;
   };
   level(h, v, cfg.furn);
   if (cfg.up && cfg.st) {
@@ -273,9 +335,28 @@ export function costOf(cfg) {
     parts.upper = (cells - 2) * (PRICES.slab + FLOORS[cfg.mats.floor].cell);
     parts.stairs = PRICES.stairs;
   }
-  const total = Object.values(parts).reduce((n, x) => n + x, 0);
-  return { ...parts, total };
+  if (cfg.down && cfg.sd) {
+    // The dig is priced per square and its outside walls come with it; inside walls, doors and furniture are charged as usual.
+    const D = cfg.down;
+    parts.basement = D.w * D.d * PRICES.dig; parts.bunkerStairs = PRICES.stairsDown;
+    for (let j = 0; j <= D.d; j++) for (let i = 0; i < D.w; i++) if (!isPerimH(j, D.d)) edge(D.h[j][i], false);
+    for (let j = 0; j < D.d; j++) for (let i = 0; i <= D.w; i++) if (!isPerimV(i, D.w)) edge(D.v[j][i], false);
+    for (const f of D.furn) parts.furnitureValue += FURN[f.k].price;
+  }
+  // Furniture is bought at the Home Store and kept in your stock, so the builder only charges for the structure: furnitureValue is shown for information and is not in the total.
+  const { furnitureValue, ...built } = parts;
+  const total = Object.values(built).reduce((n, x) => n + x, 0);
+  return { ...built, furnitureValue, total };
 }
+
+// How many of each furniture kind a design uses, over all its floors.
+export function furnCount(cfg) {
+  const out = {};
+  for (const list of [cfg.furn, cfg.up && cfg.up.furn, cfg.down && cfg.down.furn]) for (const f of list || []) out[f.k] = (out[f.k] || 0) + 1;
+  return out;
+}
+// Take out every piece of furniture (all floors).
+export function clearFurn(cfg) { if (cfg) { cfg.furn = []; if (cfg.up) cfg.up.furn = []; if (cfg.down) cfg.down.furn = []; } return cfg; }
 
 // Changing a built house: pay the extra, get a share back for what you take away.
 export const renovationCharge = (oldTotal, newTotal) => (newTotal >= oldTotal ? newTotal - oldTotal : -Math.floor((oldTotal - newTotal) * REFUND_SHARE));
@@ -292,19 +373,22 @@ export const cellCenter = (cfg, i, j) => { const g = geom(cfg); return { x: g.x0
 
 // Boxes people cannot walk through: [x0, z0, x1, z1]. Walls, windows, the ground outside the house, and big furniture.
 export function solids(cfg, lv = 0) {
-  const g = geom(cfg), out = [], t = WALL_T / 2, { w, d } = cfg;
-  const L = lv === 1 && cfg.up && cfg.st ? cfg.up : cfg;     // the floor you are on
+  const g = geom(cfg), out = [], t = WALL_T / 2;
+  // The floor you are on: 1 upper, -1 bunker (its own rectangle of the footprint), else ground.
+  let L = cfg, W = cfg.w, D = cfg.d, ox = 0, oz = 0;
+  if (lv === 1 && cfg.up && cfg.st) L = cfg.up;
+  else if (lv === -1 && cfg.down && cfg.sd) { L = cfg.down; W = L.w; D = L.d; ox = L.x; oz = L.z; }
   const { h, v } = L;
-  for (let j = 0; j <= d; j++) for (let i = 0; i < w; i++) {
+  for (let j = 0; j <= D; j++) for (let i = 0; i < W; i++) {
     const e = h[j][i];
     if (e !== EDGE.WALL && e !== EDGE.WINDOW) continue;
-    const z = g.z0 + j * CELL, x = g.x0 + i * CELL;
+    const z = g.z0 + (oz + j) * CELL, x = g.x0 + (ox + i) * CELL;
     out.push([x - t, z - t, x + CELL + t, z + t]);
   }
-  for (let j = 0; j < d; j++) for (let i = 0; i <= w; i++) {
+  for (let j = 0; j < D; j++) for (let i = 0; i <= W; i++) {
     const e = v[j][i];
     if (e !== EDGE.WALL && e !== EDGE.WINDOW) continue;
-    const x = g.x0 + i * CELL, z = g.z0 + j * CELL;
+    const x = g.x0 + (ox + i) * CELL, z = g.z0 + (oz + j) * CELL;
     out.push([x - t, z - t, x + t, z + CELL + t]);
   }
   // The yard outside the house: north, west and east of it (the room's own edge stops people at the south).
@@ -312,22 +396,24 @@ export function solids(cfg, lv = 0) {
   else out.push([-10, -10, 10, g.z0 - 0.05], [-10, g.z0 - 0.05, g.x0 - 0.05, 10], [g.x1 + 0.05, g.z0 - 0.05, 10, 10]);
   for (const f of L.furn) {
     if (!FURN[f.k].solid) continue;
-    const c = cellCenter(cfg, f.x, f.z);
+    const c = cellCenter(cfg, ox + f.x, oz + f.z);
     out.push([c.x - 0.7, c.z - 0.7, c.x + 0.7, c.z + 0.7]);
   }
-  // The stairs: rails along both sides, a stop across the top end (ground floor) or the bottom end (upper floor).
-  if (cfg.st) {
-    const q = stairRect(cfg), e = 0.1, th = 0.2;
+  // A staircase: rails along both sides and a stop across one end. `far` = the end that is closed on this floor (+1 the far end, -1 the end you step on).
+  const stairBoxes = (rec, far) => {
+    const q = stairRect(cfg, rec), e = 0.1, th = 0.2;
     if (q.dx === 0) out.push([q.x0 - e, q.z0, q.x0 + e, q.z1], [q.x1 - e, q.z0, q.x1 + e, q.z1]);
     else out.push([q.x0, q.z0 - e, q.x1, q.z0 + e], [q.x0, q.z1 - e, q.x1, q.z1 + e]);
-    const top = lv === 0;    // ground floor: closed at the top (you arrive there from upstairs). upper floor: closed at the bottom
-    const far = top ? 1 : -1;
     const sx = q.dx * far, sz = q.dz * far;   // which end, in world direction
     if (sx > 0) out.push([q.x1 - th, q.z0, q.x1, q.z1]);
     else if (sx < 0) out.push([q.x0, q.z0, q.x0 + th, q.z1]);
     else if (sz > 0) out.push([q.x0, q.z1 - th, q.x1, q.z1]);
     else out.push([q.x0, q.z0, q.x1, q.z0 + th]);
-  }
+  };
+  // Stairs up: closed at the top on the ground floor (you arrive there from upstairs), at the bottom on the upper floor.
+  if (cfg.st && lv >= 0) stairBoxes(cfg.st, lv === 0 ? 1 : -1);
+  // Stairs down: closed at the bottom on the ground floor, at the top in the bunker.
+  if (cfg.sd && lv <= 0) stairBoxes(cfg.sd, lv === 0 ? 1 : -1);
   return out;
 }
 
@@ -365,7 +451,8 @@ export function parse(text) {
     const o = JSON.parse(text || '{}');
     const cfg = o.cfg ? sanitize(o.cfg) : null, draft = o.draft ? sanitize(o.draft) : null;
     if (!cfg && !draft) return null;
-    return { s: cfg ? 'built' : 'draft', cfg, draft, open: Boolean(o.open) };
+    const bunker = Array.isArray(o.bunker) ? o.bunker.filter((x) => Number.isInteger(x)).slice(0, 8) : [];
+    return { s: cfg ? 'built' : 'draft', cfg, draft, open: Boolean(o.open), bunker: cfg && cfg.sd ? bunker : [], sec: cfg ? cleanSec(o.sec) : emptySec() };
   } catch { return null; }
 }
-export const stringify = (h) => (h && (h.cfg || h.draft) ? JSON.stringify({ cfg: h.cfg || null, draft: h.draft || null, open: Boolean(h.open) }) : '');
+export const stringify = (h) => (h && (h.cfg || h.draft) ? JSON.stringify({ cfg: h.cfg || null, draft: h.draft || null, open: Boolean(h.open), bunker: h.bunker || [], sec: h.sec && !secEmpty(h.sec) ? h.sec : undefined }) : '');

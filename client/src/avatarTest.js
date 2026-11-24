@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createCharacter, DEFAULT_ASSETS_URL } from 'ara3d';
+import { tidyCharacter } from './araAvatar.js';
 import { CAT, ANIMS, COLOURS, START, premiumUsed } from './avatarCatalog.js';
 
 const q = new URLSearchParams(location.search);
@@ -29,7 +30,7 @@ function frame(h = 1.75) { controls.target.set(0, h * 0.52, 0); camera.position.
 
 // ----- state
 let params = { ...START, modifiers: {}, accessories: [], tattoos: [] };
-try { const s = localStorage.getItem(KEY); if (s) params = { ...params, ...JSON.parse(s) }; } catch { /* no storage */ }
+if (!q.get('game')) { try { const s = localStorage.getItem(KEY); if (s) params = { ...params, ...JSON.parse(s) }; } catch { /* no storage */ } }   // in the game, the character comes from the game
 let ch = null, mixer = null, curAction = null, curAnim = 'idle', building = false, again = false, tBuild = 0, sliderGroups = [];
 let owned = false;      // "pretend I bought the premium items" (test only)
 
@@ -42,6 +43,7 @@ async function build() {
   const t0 = performance.now();
   try {
     const next = await createCharacter({ preset: 'The Adventurer', params: { ...params } }, { animations: ANIMS.map((a) => a[0]), detail: params.detail || 'low', assetsUrl: ASSETS });
+    tidyCharacter(next.scene, params);
     if (ch) { scene.remove(ch.scene); ch.dispose(); }
     ch = next; scene.add(ch.scene); mixer = new THREE.AnimationMixer(ch.scene); curAction = null;
     play(curAnim); frame(ch.height);
@@ -53,7 +55,7 @@ async function build() {
   building = false; premiumNote();
   if (again) { again = false; build(); }
 }
-let tmr = 0; function rebuildSoon() { clearTimeout(tmr); tmr = setTimeout(build, 280); }
+let tmr = 0; function rebuildSoon() { clearTimeout(tmr); tmr = setTimeout(build, 90); }
 
 function play(id) {
   curAnim = id; if (!ch || !mixer) return;
@@ -64,7 +66,24 @@ function play(id) {
   document.querySelectorAll('.anim').forEach((b) => b.classList.toggle('on', b.dataset.a === id));
 }
 
+// In the game the server tells us what the player owns (or that they are a subscriber). In the stand-alone test page nothing is enforced.
+let shop = null;   // { owned: Set of "category:id", vip, price: { key: naira } }
+const hasItem = (k, it) => !it.prem || !shop || shop.vip || shop.owned.has(`${k}:${it.id}`);
+function lockedUsed() {
+  if (!shop || shop.vip) return [];
+  const out = [], chk = (k, id) => { const it = CAT[k] && CAT[k].find((x) => x.id === id); if (it && it.prem && !shop.owned.has(`${k}:${id}`)) out.push(`${it.label}${shop.price[`${k}:${id}`] ? ' ₦' + shop.price[`${k}:${id}`].toLocaleString('en-NG') : ''}`); };
+  for (const k of ['hair', 'facialHair', 'outfit', 'top', 'jacket', 'bottom', 'shoes', 'hat', 'earrings']) chk(k, params[k]);
+  for (const id of params.accessories || []) chk('accessories', id);
+  for (const id of params.tattoos || []) chk('tattoos', id);
+  return out;
+}
 function premiumNote() {
+  if (shop) {   // game mode
+    const lk = lockedUsed(), el = $('prem');
+    el.hidden = !lk.length; if (lk.length) el.textContent = `🔒 Locked: ${lk.join(', ')}. You can try them on, but to save you must unlock them in the Boutique under 3D Styles.`;
+    if ($('useGame')) $('useGame').disabled = lk.length > 0;
+    return;
+  }
   const list = premiumUsed(params), el = $('prem');
   if (!list.length) { el.hidden = true; $('save').disabled = false; return; }
   el.hidden = false; el.textContent = `💎 Premium in use: ${list.join(', ')}` + (owned ? ' (test: marked as owned)' : ' — needs purchase to save');
@@ -78,13 +97,15 @@ const el = (t, c, x) => { const e = document.createElement(t); if (c) e.classNam
 function slider(label, get, set, min = 0, max = 1, step = 0.01) {
   const row = el('label', 'row'); const i = el('input'); i.type = 'range'; i.min = min; i.max = max; i.step = step; i.value = get();
   const fmt = (x) => (step >= 1 ? String(Math.round(x)) : Number(x).toFixed(2)); const v = el('span', 'val', fmt(i.value));
-  i.addEventListener('input', () => { set(Number(i.value)); v.textContent = fmt(i.value); rebuildSoon(); });
+  // Rebuilding the whole character on every tiny drag step made the creator lag: change the label while dragging, rebuild when you let go.
+  i.addEventListener('input', () => { set(Number(i.value)); v.textContent = fmt(i.value); });
+  i.addEventListener('change', () => { set(Number(i.value)); rebuildSoon(); setStatus('Building…'); });
   row.append(el('span', 'lbl', label), i, v); return row;
 }
 function chips(title, key, multi = false) {
   const box = el('div', 'grp'); box.append(el('div', 'ttl', title)); const wrap = el('div', 'chips');
   for (const it of CAT[key]) {
-    const b = el('button', 'chip', (it.prem ? '💎 ' : '') + it.label);
+    const b = el('button', 'chip', (it.prem ? (hasItem(key, it) ? '💎 ' : '🔒 ') : '') + it.label);
     const isOn = () => (multi ? (params[key] || []).includes(it.id) : params[key] === it.id);
     const paint = () => b.classList.toggle('on', isOn());
     b.addEventListener('click', () => {
@@ -100,7 +121,7 @@ function chips(title, key, multi = false) {
 }
 function colours(title, key) {
   const box = el('div', 'grp'); box.append(el('div', 'ttl', title)); const wrap = el('div', 'chips');
-  for (const c of COLOURS) { const b = el('button', 'sw'); b.style.background = c; b.addEventListener('click', () => { params[key] = c; rebuildSoon(); }); wrap.append(b); }
+  for (const c of COLOURS) { const b = el('button', 'sw'); b.style.background = c; b.addEventListener('click', () => { params[key] = c; if (key === 'hairColor') params.hairTint = c; rebuildSoon(); }); wrap.append(b); }
   box.append(wrap); return box;
 }
 async function loadSliders() {
@@ -110,7 +131,7 @@ function paintTab() {
   const p = $('panel'); p.textContent = '';
   if (tab === 'Body') {
     p.append(slider('Age', () => params.ageYears, (v) => (params.ageYears = Math.round(v)), 18, 90, 1));
-    p.append(slider('Male ↔ Female', () => params.gender, (v) => (params.gender = v)));
+    p.append(slider('Female ↔ Male', () => params.gender, (v) => (params.gender = v)));
     p.append(slider('Height', () => params.height, (v) => (params.height = v)));
     p.append(slider('Weight', () => params.weight, (v) => (params.weight = v)));
     p.append(slider('Muscle', () => params.muscle, (v) => (params.muscle = v)));
@@ -166,11 +187,20 @@ $('load').addEventListener('click', () => { try { params = { ...params, ...JSON.
 
 // ----- inside the game: this page is shown in a frame, and the game itself (not this page) talks to the server
 if (q.get('game') && window.parent !== window) {
-  for (const id of ['useGame', 'classic', 'closeGame']) $(id).hidden = false;
+  const req = q.get('req') === '1';   // first time (or an old classic player): there is no way to close this until a character is saved
+  $('useGame').hidden = false; $('closeGame').hidden = req;
+  document.title = req ? 'Create your character' : 'Edit your character';
   const say = (m) => window.parent.postMessage(m, location.origin);
-  $('useGame').addEventListener('click', () => { if (!ch) return; say({ type: 'ara-save', params: ch.params }); setStatus('Sent. Check the game message.'); });
-  $('classic').addEventListener('click', () => say({ type: 'ara-classic' }));
+  $('useGame').addEventListener('click', () => { if (!ch) return setStatus('Wait for the character to finish building.'); say({ type: 'ara-save', params: ch.params }); setStatus('Saving…'); });
   $('closeGame').addEventListener('click', () => say({ type: 'ara-close' }));
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !e.data) return;
+    if (e.data.shop) { shop = { owned: new Set(e.data.shop.owned || []), vip: Boolean(e.data.shop.vip), price: e.data.shop.price || {} }; if (e.data.type === 'ara-owned') { paintTab(); premiumNote(); } }
+    if (e.data.type === 'ara-init' && e.data.params) { params = { ...params, ...e.data.params }; paintTab(); rebuildSoon(); premiumNote(); }
+    else if (e.data.type === 'ara-init') premiumNote();
+    else if (e.data.type === 'ara-result') setStatus(e.data.msg || '');
+  });
+  say({ type: 'ara-ready' });
 }
 
 // ----- run

@@ -310,3 +310,36 @@ body.phoneOpen #island.on { opacity: 0; pointer-events: none; }
 #phoneNotch .npBars i:nth-child(1) { height: 5px; } #phoneNotch .npBars i:nth-child(2) { height: 11px; animation-delay: .2s; } #phoneNotch .npBars i:nth-child(3) { height: 7px; animation-delay: .4s; }
 @keyframes npSpin { to { transform: rotate(360deg); } }
 @keyframes npBar { to { transform: scaleY(.4); } }
+
+/* Folded action pills: one "Actions" pill, and a short list above it */
+body.clean.actFold #actions > button:not(#actMore) { display: none !important; }
+body.clean #actions > #actMore[hidden] { display: none; }
+body.clean #actSheet { position: fixed; right: 12px; bottom: 124px; z-index: 12; display: flex; flex-direction: column; gap: 6px; min-width: 190px; max-width: 72vw; max-height: 60vh; overflow-y: auto; padding: 8px; border-radius: 18px; background: var(--pill-bg, rgba(20, 14, 32, 0.92)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45); border: 0.5px solid rgba(255, 255, 255, 0.18); }
+body.clean #actSheet[hidden] { display: none; }
+body.clean #actSheet button { height: 38px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--hi); color: var(--on-hi); font: inherit; font-size: calc(13px * var(--fs)); font-weight: 600; text-align: left; white-space: nowrap; }
+body.clean #actSheet button:disabled { opacity: 0.5; }
+/* The voice button sat under the action pills on short screens: it lives on the left, under the menu button, instead */
+body.clean #voiceBtn { right: auto; left: 12px; top: 108px; }
+
+/* The street you are on (real-city and district maps) */
+#streetName { position: fixed; top: 56px; left: 50%; transform: translateX(-50%); z-index: 6; max-width: min(46vw, 260px); padding: 4px 12px; border-radius: 14px; background: rgba(20, 14, 32, 0.6); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); color: #fff; font-size: calc(12px * var(--fs, 1)); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; opacity: 0; transition: opacity .35s; }
+#streetName.on { opacity: 1; }
+body.musicOpen #streetName { display: none; }
+
+/* Street robbery screen */
+#robBox { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: rgba(10, 6, 20, 0.55); }
+#robBox[hidden] { display: none; }
+.robCard { width: min(340px, calc(100vw - 32px)); box-sizing: border-box; padding: 16px; border-radius: 18px; background: var(--bg, #1d1530); color: #fff; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); display: flex; flex-direction: column; gap: 10px; }
+.robTitle { font-weight: 800; font-size: calc(17px * var(--fs, 1)); }
+.robText { font-size: calc(14px * var(--fs, 1)); line-height: 1.4; }
+.robLeft { font-weight: 800; font-size: 22px; color: var(--danger, #ff6b6b); text-align: center; }
+.robBtns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.robBtns button, .robCard > button { padding: 10px 6px; }
+.robHint { font-size: 11px; opacity: .65; }
+
+/* Boutique > 3D Styles */
+.catSecTitle { font-weight: 800; font-size: calc(13px * var(--fs, 1)); margin: 12px 0 4px; opacity: .85; }
+.araRow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 2px; border-bottom: 0.5px solid rgba(255, 255, 255, .08); font-size: calc(13px * var(--fs, 1)); }
+.araRow .araName { flex: 1; }
+.araRow .araTag { color: #7be0a0; font-weight: 700; white-space: nowrap; }
+.araRow button { flex: 0 0 auto; width: auto; padding: 6px 10px; }

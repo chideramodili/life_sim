@@ -221,6 +221,8 @@ function glbPiece(def) {
 }
 
 // The colours you can pick for a piece in the store (0 = the piece's own colour).
+// Top of the bed (lie) or the seat cushion (sit) of each real model, in metres. Measured from the model files.
+const SURFACE = { bed: { lie: 0.82 }, 'old-iron-bed': { lie: 0.55 }, 'hospital-bed': { lie: 0.8 }, sofa: { sit: 0.43 }, 'corner-sofa': { sit: 0.43 }, armchair: { sit: 0.45 }, 'office-chair': { sit: 0.5 }, 'gaming-chair': { sit: 0.5 }, 'stackable-school-chair': { sit: 0.45 }, pouf: { sit: 0.4 } };
 export const COLOR_TINTS = [null, '#b8403a', '#3b6fb6', '#3f8f5e'];
 export const COLOR_NAMES = ['Original', 'Red', 'Blue', 'Green'];
 function tintModel(group, tint) {
@@ -365,6 +367,17 @@ export function createFurniture(scene) {
 
   return {
     seats() { return seatSpots; },
+    // How high the top of the bed or seat under this spot is (metres), so a lying or sitting person rests ON it. null when nothing is there.
+    surfaceAt(x, z) {
+      if (!data) return null;
+      for (const [id, g] of meshes) {
+        const u = g.userData; if (!u || Math.abs(x - g.position.x) > u.fw / 2 + 0.1 || Math.abs(z - g.position.z) > u.fd / 2 + 0.1) continue;
+        const def = data.catalog.find((c) => c.id === u.id);
+        const h = def && def.glb ? SURFACE[def.glb] : null;
+        if (h) return h;
+      }
+      return null;
+    },
     tables() { return tableBoxes; },
     // New furniture data from the server (or null on log out).
     set(info) {

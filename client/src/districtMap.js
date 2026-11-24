@@ -57,6 +57,8 @@ function merge(parts) {
   const m = mergeGeometries(ok, false); for (const g of ok) g.dispose(); return m;
 }
 
+import { makeGrid, addRoad, nameAt } from './streetIndex.js';
+import { newAcc, accGeometry, addRoadDetail, asphaltColour, rankOf } from './roadLook.js';
 export function createDistrict(mapId) {
   const group = new THREE.Group();
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
@@ -64,6 +66,7 @@ export function createDistrict(mapId) {
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2), groundMat); ground.position.y = -0.05; group.add(ground);
   const wanted = new Map();     // chunk key -> { x, z, roads: [], blds: [] } raw data
   const live = new Map();       // chunk key -> THREE.Mesh
+  const names = makeGrid();
   let ready = false, dead = false, px = 1e9, pz = 1e9;
 
   fetch(`/maps/${mapId}.json`).then((r) => (r.ok && /json/i.test(r.headers.get('content-type') || '') ? r.json() : fetch(`/map/${mapId}.json`).then((r2) => r2.json()))).then((d) => {
@@ -71,6 +74,7 @@ export function createDistrict(mapId) {
     const slot = (x, z) => { const k = key(x, z); let s = wanted.get(k); if (!s) { s = { x: (Math.floor(x / CH) + 0.5) * CH, z: (Math.floor(z / CH) + 0.5) * CH, roads: [], blds: [] }; wanted.set(k, s); } return s; };
     // Roads are cut into pieces so a long road is drawn only near you.
     for (const r of d.roads) {
+      addRoad(names, r);
       let piece = [r.p[0]], pk = null;
       for (let i = 1; i < r.p.length; i++) {
         const a = r.p[i - 1], b = r.p[i], k = key((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
@@ -90,7 +94,13 @@ export function createDistrict(mapId) {
 
   function buildChunk(s) {
     const parts = [];
-    s.roads.sort((a, b) => a.w - b.w).forEach((r, i) => parts.push(ribbon(r.p, r.w, 0.3 + i * 0.0008, col(ROAD[r.c] || '#8a8a8e'))));
+    const acc = newAcc();
+    s.roads.sort((a, b) => a.w - b.w).forEach((r, i) => {
+      const y = 0.3 + rankOf(r.c) * 0.012 + Math.min(i, 60) * 0.00003;
+      parts.push(ribbon(r.p, r.w, y, asphaltColour(r.c, r.p[0][0] * 0.01 + r.p[0][1] * 0.013)));
+      addRoadDetail(acc, r.p, r.w, r.c, y, 0.28);
+    });
+    parts.push(accGeometry(acc));
     for (const b of s.blds) {
       const r = hash(Math.round(b.cx), Math.round(b.cz)); const h = b.h || 3.2 + Math.floor(r * 3) * 3.2;
       const wall = col(PAL[Math.floor(r * 97) % PAL.length], 0.9 + r * 0.15), roof = col(PAL[(Math.floor(r * 97) + 2) % PAL.length], 0.7);
@@ -103,6 +113,7 @@ export function createDistrict(mapId) {
   return {
     group,
     get ready() { return ready; },
+    streetAt(x, z) { return ready ? nameAt([names], x, z) : ''; },
     // Called every frame with where the camera is looking: builds chunks coming into range and frees far ones.
     update(x, z) {
       if (!ready) return;

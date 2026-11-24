@@ -1008,6 +1008,7 @@ export function createCity(info) {
       for (const m of nightMats) m.emissiveIntensity = 0.1 + (1 - d) * 2.4;
       haloMat.opacity = Math.max(0, 0.8 - d) * 0.45;
       for (const m of winMats) m.emissiveIntensity = Math.max(0, (0.75 - d) * 1.6);
+      if (realTiles && realTiles.setLight) realTiles.setLight(d);
     },
     // How close the nearest door is to a spot on the street (metres), for the reaching-hand pose.
     doorDistance(x, z) {
@@ -1073,6 +1074,7 @@ export function createCity(info) {
         w.g.rotation.y = w.horizontal ? (w.dir > 0 ? Math.PI / 2 : -Math.PI / 2) : (w.dir > 0 ? 0 : Math.PI);
       }
     },
+    streetAt(x, z) { return realTiles ? realTiles.streetAt(x, z) : ''; },
     realStats() { return realTiles ? realTiles.stats() : null; },
     dispose() {
       if (realTiles) realTiles.dispose();

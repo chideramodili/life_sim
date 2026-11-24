@@ -28,9 +28,27 @@ export function initFashion(socket, hooks = {}) {
   const GLYPH = { top: '👕', bottom: '👖', shoes: '👟', accessory: '🕶️', perfume: '🧴' };
   const starsOf = (tier, max) => 1 + Math.round((tier / Math.max(1, max)) * 2);
 
+  // 3D Styles: premium items of the 3D character creator, bought one by one here and kept for good.
+  let araShop = null;
+  socket.on('araShop', (s) => { araShop = s; shopSig = ''; paintShop(); });
+  function paintAraStyles(body) {
+    if (!araShop) { body.append(el('div', 'fine', 'Loading…')); socket.emit('araShopGet'); return; }
+    const owned = new Set(araShop.owned), groups = [];
+    for (const it of araShop.items) { let g = groups.find((x) => x.name === it.group); if (!g) groups.push((g = { name: it.group, list: [] })); g.list.push(it); }
+    body.append(el('div', 'fine', `Premium looks for your 3D character. ${araShop.vip ? 'As a VIP you can already wear all of them; buy one to keep it if your subscription ends.' : 'Buy one and it is yours for good. Wear it in the character creator.'}`));
+    for (const g of groups) {
+      body.append(el('div', 'catSecTitle', g.name));
+      for (const it of g.list) {
+        const row = el('div', 'araRow'); row.append(el('span', 'araName', it.label));
+        if (owned.has(it.key)) row.append(el('span', 'araTag', '✓ Owned'));
+        else { const b = el('button', 'hbGo', `Buy ₦${it.price.toLocaleString('en-NG')}`); b.addEventListener('click', () => socket.emit('araBuy', { key: it.key })); row.append(b); }
+        body.append(row);
+      }
+    }
+  }
   function paintShop() {
     if (!cat || !info) return;
-    const sig = JSON.stringify([info.owned, info.bottles, info.where, view.group, view.price, view.multi, [...view.picked], view.q, view.searchOpen]);
+    const sig = JSON.stringify([info.owned, info.bottles, info.where, view.group, view.price, view.multi, [...view.picked], view.q, view.searchOpen, araShop && araShop.owned, araShop && araShop.vip]);
     if (sig === shopSig) return;
     shopSig = sig;
     const here = info.where === 'boutique';
@@ -50,7 +68,9 @@ export function initFashion(socket, hooks = {}) {
     chips.append(chip('all', 'All'));
     for (const sl of cat.slots) chips.append(chip(sl.id, sl.label));
     chips.append(chip('perfume', 'Perfume'));
+    chips.append(chip('ara', '3D Styles'));
     body.append(chips);
+    if (view.group === 'ara') { paintAraStyles(body); return; }
 
     const filters = el('div', 'catFilters');
     const price = el('select', 'catSelect');

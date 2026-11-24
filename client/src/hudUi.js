@@ -188,6 +188,35 @@ export function initHud(socket, look) {
   }
   document.body.append(actions);
 
+  // Too many pills in the corner crowd the screen: with three or more, they fold into one "Actions" pill that opens a short list.
+  const more = el('button'); more.id = 'actMore'; more.hidden = true;
+  const sheet = el('div'); sheet.id = 'actSheet'; sheet.hidden = true;
+  actions.append(more); document.body.append(sheet);
+  const shown = () => [...actions.children].filter((b) => b !== more && !b.hidden);
+  function fillSheet() {
+    sheet.textContent = '';
+    for (const b of shown()) {
+      const it = el('button'); it.textContent = b.textContent; it.disabled = b.disabled;
+      it.addEventListener('click', () => { sheet.hidden = true; b.click(); });
+      sheet.append(it);
+    }
+    if (!sheet.children.length) sheet.hidden = true;
+  }
+  let busy = false;
+  function fold() {
+    if (busy) return; busy = true;
+    const n = shown().length, collapse = n >= 3;
+    document.body.classList.toggle('actFold', collapse);
+    if (more.hidden === collapse) more.hidden = !collapse;
+    const t = `Actions (${n}) ▴`; if (more.textContent !== t) more.textContent = t;
+    if (!collapse) sheet.hidden = true; else if (!sheet.hidden) fillSheet();   // (the sheet is outside #actions, so this does not retrigger the observer)
+    busy = false;
+  }
+  more.addEventListener('click', () => { if (sheet.hidden) { fillSheet(); sheet.hidden = !sheet.children.length; } else sheet.hidden = true; });
+  document.addEventListener('pointerdown', (e) => { if (!sheet.hidden && !e.target.closest('#actSheet, #actMore')) sheet.hidden = true; });
+  new MutationObserver(fold).observe(actions, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'disabled'], characterData: true });
+  fold();
+
   // ----- toast -----
   const toastEl = el('div');
   toastEl.id = 'toast';

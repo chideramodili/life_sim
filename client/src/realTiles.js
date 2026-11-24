@@ -92,14 +92,15 @@ function building(pts, h, c, roofC, r, roofPal) {
   }
   return parts;
 }
-function merge(parts) {
+function inPoly(x, z, p) { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > z) !== (p[j][1] > z) && x < ((p[j][0] - p[i][0]) * (z - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; }
+function merge(parts, groups = false) {
   const ok = parts.filter((g) => g && g.attributes.position.count > 0);
   if (!ok.length) return null;
   for (const g of ok) {
     for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'color', 'uv'].includes(k)) g.deleteAttribute(k);
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));   // (0,0) is the plain corner of the window texture
   }
-  const m = mergeGeometries(ok, false); for (const g of ok) g.dispose(); return m;
+  const m = mergeGeometries(ok, groups); for (const g of ok) g.dispose(); return m;
 }
 
 // info: { id: 'enugu', half, tile, n }  (the server's index.json). Returns { group, update(x, z), stats(), dispose() }
@@ -113,9 +114,12 @@ async function getTile(cityId, k) {
   }
   return null;
 }
+import { makeGrid, addRoad, nameAt } from './streetIndex.js';
+import { newAcc, accGeometry, addRoadDetail, asphaltColour, rankOf, lampSpots, addLamp } from './roadLook.js';
 export function createRealTiles(cityId, half, T, N, theme = {}) {
   const group = new THREE.Group();
   const wtex = windowTex();
+  const bulbMat = new THREE.MeshBasicMaterial({ color: '#8a8470', side: THREE.DoubleSide });   // street-light bulbs: dull by day, glowing at night
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: wtex, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });   // roads and grass lie almost flat on the ground: the offset stops them flickering
   const tiles = new Map();      // "i_j" -> { state: 'loading'|'ready'|'none', chunks: Map, areas: [] }
   const live = new Map();       // "i_j|cx,cz" -> Mesh
@@ -131,13 +135,14 @@ export function createRealTiles(cityId, half, T, N, theme = {}) {
   function loadTile(i, j) {
     const k = tileKey(i, j);
     if (tiles.has(k) || i < 0 || j < 0 || i >= N || j >= N) return;
-    const t = { state: 'loading', chunks: new Map(), areas: [], i, j };
+    const t = { state: 'loading', chunks: new Map(), areas: [], i, j, names: makeGrid() };
     tiles.set(k, t);
     getTile(cityId, k).then((d) => {
       if (dead) return;
       if (!d) { t.state = 'none'; return; }
       const slot = (x, z) => { const ck = `${Math.floor(x / CH)},${Math.floor(z / CH)}`; let s = t.chunks.get(ck); if (!s) { s = { x: (Math.floor(x / CH) + 0.5) * CH, z: (Math.floor(z / CH) + 0.5) * CH, roads: [], blds: [] }; t.chunks.set(ck, s); } return s; };
       for (const r of d.roads || []) {
+        addRoad(t.names, r);
         let piece = [r.p[0]], cur = null;
         for (let q = 1; q < r.p.length; q++) {
           const a = r.p[q - 1], b = r.p[q], s = slot((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
@@ -155,14 +160,29 @@ export function createRealTiles(cityId, half, T, N, theme = {}) {
   }
   function buildChunk(s) {
     const parts = [];
-    s.roads.sort((a, b) => a.w - b.w).forEach((r, i) => parts.push(ribbon(r.p, r.w, (r.b ? 0.12 : 0.06) + Math.min(i, 60) * 0.0004, col(ROAD[r.c] || '#8a8a8e'))));
+    const acc = newAcc();
+    s.roads.sort((a, b) => a.w - b.w).forEach((r, i) => {
+      const y = (r.b ? 0.12 : 0.06) + rankOf(r.c) * 0.012 + Math.min(i, 60) * 0.00003;   // bigger roads lie on top of smaller ones where they cross
+      parts.push(ribbon(r.p, r.w, y, asphaltColour(r.c, r.p[0][0] * 0.01 + r.p[0][1] * 0.013)));
+      addRoadDetail(acc, r.p, r.w, r.c, y, r.b ? y - 0.03 : 0.05);
+    });
+    parts.push(accGeometry(acc));
+    const lampDark = newAcc(), lampBulb = newAcc();
+    for (const r of s.roads) {
+      if (r.b) continue;
+      for (const l of lampSpots(r.p, r.w, r.c)) { if (s.blds.some((b) => b.p && inPoly(l.x, l.z, b.p))) continue; addLamp(lampDark, lampBulb, l.x, l.z, l.ax, l.az); }
+    }
+    parts.push(accGeometry(lampDark));
     for (const b of s.blds) {
       const r = hash(Math.round(b.cx), Math.round(b.cz)); const h = b.h || 3.2 + Math.floor(r * 3) * 3.2;
       const wall = col(pal[Math.floor(r * 97) % pal.length], 0.9 + r * 0.15), roof = col(pal[(Math.floor(r * 97) + 2) % pal.length], 0.6);
       for (const g of building(b.p, h, wall, roof, r, roofPal)) parts.push(g);
     }
     const geo = merge(parts); if (!geo) return null;
-    const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; return m;
+    const bg = accGeometry(lampBulb);
+    let m;
+    if (bg) { const both = merge([geo, bg], true); m = new THREE.Mesh(both, [mat, bulbMat]); } else m = new THREE.Mesh(geo, mat);
+    m.frustumCulled = false; return m;
   }
   function dropTile(k) {
     for (const [lk, m] of [...live]) if (lk.startsWith(k + '|')) { if (m) { group.remove(m); m.geometry.dispose(); } live.delete(lk); }
@@ -172,7 +192,10 @@ export function createRealTiles(cityId, half, T, N, theme = {}) {
   let frame = 0;
   return {
     group,
+    streetAt(x, z) { const t = tiles.get(tileKey(Math.floor((x + half) / T), Math.floor((z + half) / T))); const ts = [t]; for (const [dx, dz] of [[-20, 0], [20, 0], [0, -20], [0, 20]]) { const u = tiles.get(tileKey(Math.floor((x + dx + half) / T), Math.floor((z + dz + half) / T))); if (u && u !== t) ts.push(u); } return nameAt(ts.filter((u) => u && u.state === 'ready').map((u) => u.names), x, z); },
     get tilesLoaded() { return [...tiles.values()].filter((t) => t.state === 'ready').length; },
+    // d is how bright the world is (1 = day). The street-light bulbs glow when it is dark.
+    setLight(d) { const k = Math.max(0, Math.min(1, (0.75 - d) / 0.5)); bulbMat.color.setRGB(0.54 + 0.46 * k, 0.52 + 0.4 * k, 0.44 + 0.1 * k); },
     update(x, z) {
       if (dead) return;
       frame++;

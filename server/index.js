@@ -3,6 +3,7 @@
 // The server owns the truth (accounts, money, positions, trips) and saves it to a database.
 // Browsers only send requests.
 import { cleanAra, araPremium } from './araLook.js';
+import { PREMIUM_ITEMS, PREMIUM_BY_KEY, premiumKeys } from './araCatalog.js';
 import { createPay } from './pay.js';
 import express from 'express';
 import { createServer } from 'http';
@@ -43,6 +44,9 @@ import {
   SKILLS, SKILL_IDS, xpForLevel, MAX_LEVEL, parseSkills, levelOf, progressOf, studyRule, STUDY, PRACTICE, STUDY_MODES,
   JOBS, jobById, jobInCity, qualifies, JOB_MIN_REP, shiftMs, perkOf, INTERVIEW, needsInterview, startInterview, gradeInterview, STRESS, SICK, clampStress, burnoutNext, sickChance,
 } from './skills.js';
+import * as SEC from './security.js';
+import * as ROB from './robbery.js';
+import { PROGRAMS, train as trainAttr, parseAttrs, attrsInfo, defenceRating, dayKey } from './attrs.js';
 import {
   VEHICLES, VEHICLE_IDS, parseVehicles, travelFor, NPCS, NPC_IDS, QUESTS, parseNet, relOf, relLabel, REL_MAX,
   peopleIn, present, topicVisible, pickTip, overheard,
@@ -70,7 +74,7 @@ import {
   CLOTHES, parseWardrobe, wardrobeInfo, fashionCatalog, publicLook, charmBonus, compliment, COMPLIMENT_COOLDOWN_MS, outfitOf, scentOf,
   buyClothes, sellClothes, wear, takeOff, buyPerfume, sellPerfume, spritz, tickScent,
 } from './fashion.js';
-import { workSetup, centerOf, faceAngle, placedOf, LUXURY, homeSolids, parseHome, homeInfo, effectsOf, buyItem, recolorItem, sellItem, placeItem, putAway, paint, setLights } from './home.js';
+import { SELL_BACK, workSetup, centerOf, faceAngle, placedOf, LUXURY, homeSolids, parseHome, homeInfo, effectsOf, buyItem, recolorItem, sellItem, placeItem, putAway, paint, setLights } from './home.js';
 
 // ---------- Settings ----------
 const PORT = process.env.PORT || 8080;
@@ -209,13 +213,13 @@ const ACTIONS = {
 };
 // Inside a house a player built (room 'biz' on a lot with a house and no business): what it has, and whether you own it.
 // Owners can sleep, eat, wash, use the toilet and relax if the house has the right furniture; visitors (when it is open) can sleep over and use the toilet.
-const HOUSE_NEEDS = { sleep: ['bed'], eat: ['fridge', 'stove'], shower: ['bath'], toilet: ['toilet'], play: ['tv', 'sofa', 'desk'] };
+const HOUSE_NEEDS = { sleep: ['bed'], eat: ['fridge', 'stove', 'supplies'], shower: ['bath'], toilet: ['toilet'], play: ['tv', 'sofa', 'desk'] };
 const HOUSE_NOUN = { bed: 'a bed', fridge: 'a fridge or a cooker', bath: 'a bath', toilet: 'a toilet', tv: 'a TV, sofa or desk' };
 function houseUse(p) {
   if (p.room !== 'biz') return null;
   const rec = LOTS[p.city] && LOTS[p.city].get(p.bizLot);
   if (!rec || !rec.house || !rec.house.cfg || rec.biz) return null;
-  return { rec, own: rec.owner === p.userId, kinds: new Set(rec.house.cfg.furn.map((f) => f.k)) };
+  return { rec, own: rec.owner === p.userId, kinds: new Set(((p.lv === 1 ? rec.house.cfg.up : p.lv === -1 ? rec.house.cfg.down : rec.house.cfg) || { furn: [] }).furn.map((f) => f.k)) };   // the furniture on the floor you are standing on
 }
 const GUEST_SLEEP_GAIN = 55;  // sleeping over at a friend's house (better than a bench, worse than your own bed)
 const HOME_SLEEP_GAIN = 70;   // sleeping in your own bed (power on)
@@ -437,6 +441,7 @@ const addColumn = (name, ddl) => {
 for (const n of ['energy', 'fun', 'social', 'clean', 'toilet']) addColumn(n, 'INTEGER NOT NULL DEFAULT 70');
 addColumn('garage', "TEXT NOT NULL DEFAULT ''");   // private garage + parked vehicles (JSON)
 addColumn('look2', 'TEXT');
+addColumn('ara_own', "TEXT NOT NULL DEFAULT ''");   // premium 3D character items the player has bought (JSON list of "category:id")
 addColumn('ara', 'TEXT');               // optional 3D character settings (JSON), null = the classic character
 addColumn('ara_v', 'INTEGER NOT NULL DEFAULT 0');             // new-generation character (JSON), null until the player has chosen one
 addColumn('recovery_hash', 'TEXT');
@@ -469,6 +474,9 @@ addColumn('livein', 'TEXT');   // 'city:lot' of the house you built and live in 
 addColumn('last_work2', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('stress', 'REAL NOT NULL DEFAULT 0');
 addColumn('sick', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('house_stock', "TEXT NOT NULL DEFAULT '{}'");   // furniture for built houses, bought at the Home Store: { kind: count }
+addColumn('attrs', "TEXT NOT NULL DEFAULT ''");   // trained attributes (JSON), see attrs.js
+addColumn('health', 'REAL NOT NULL DEFAULT 100');   // 0-100, drains when sick/starving/exhausted, recovers when fed and rested
 addColumn('burnout', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('bank', 'TEXT');
 addColumn('home', 'TEXT');
@@ -496,6 +504,7 @@ const q = {
   userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
   setBody: db.prepare('UPDATE users SET body = ? WHERE id = ?'),
+  setStock: db.prepare('UPDATE users SET house_stock = ? WHERE id = ?'),
   setAra: db.prepare('UPDATE users SET ara = ?, ara_v = ? WHERE id = ?'),
   setLook2: db.prepare('UPDATE users SET look2 = ?, body = ? WHERE id = ?'),
   setEyes: db.prepare('UPDATE users SET eyes = ? WHERE id = ?'),
@@ -503,7 +512,7 @@ const q = {
   setLook: db.prepare('UPDATE users SET body = ?, eyes = ?, skin = ?, hair = ?, style = ?, face = ? WHERE id = ?'),
   insertUser: db.prepare('INSERT INTO users (username, pass_hash, recovery_hash, cash, food, room, created_at, last_seen, phone, start_min) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   saveExtra: db.prepare('UPDATE users SET laptop = ?, job3_id = ?, last_work3 = ?, job_city = ?, staff_json = ? WHERE id = ?'),
-  saveUser: db.prepare('UPDATE users SET cash = ?, food = ?, energy = ?, fun = ?, social = ?, clean = ?, toilet = ?, room = ?, story = ?, last_work = ?, bills = ?, skills = ?, job_id = ?, job2_id = ?, last_work2 = ?, handsets = ?, city = ?, home_city = ?, stress = ?, sick = ?, burnout = ?, vehicles = ?, net = ?, rep = ?, bank = ?, home = ?, wardrobe = ?, fines = ?, jail_until = ?, last_seen = ?, garage = ? WHERE id = ?'),
+  saveUser: db.prepare('UPDATE users SET cash = ?, food = ?, energy = ?, fun = ?, social = ?, clean = ?, toilet = ?, room = ?, story = ?, last_work = ?, bills = ?, skills = ?, job_id = ?, job2_id = ?, last_work2 = ?, handsets = ?, city = ?, home_city = ?, stress = ?, sick = ?, burnout = ?, vehicles = ?, net = ?, rep = ?, bank = ?, home = ?, wardrobe = ?, fines = ?, jail_until = ?, last_seen = ?, garage = ?, health = ?, attrs = ? WHERE id = ?'),
   addLedger: db.prepare('INSERT INTO ledger (user_id, kind, bal, cash, bal_after, cash_after, note, game_min, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   pruneLedger: db.prepare('DELETE FROM ledger WHERE user_id = ? AND id NOT IN (SELECT id FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 300)'),
   ledgerOf: db.prepare('SELECT id, kind, bal, cash, bal_after, cash_after, note, game_min, at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
@@ -551,6 +560,7 @@ const q = {
   dmPrune: db.prepare('DELETE FROM dms WHERE ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)) AND id NOT IN (SELECT id FROM dms WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?) ORDER BY id DESC LIMIT ?)'),
   receivedSince: db.prepare('SELECT COALESCE(SUM(amount), 0) AS s FROM transfers WHERE to_id = ? AND at > ?'),
   setBank: db.prepare('UPDATE users SET bank = ? WHERE id = ?'),
+  setAraOwn: db.prepare('UPDATE users SET ara_own = ? WHERE id = ?'),
   sentSince: db.prepare('SELECT COALESCE(SUM(amount), 0) AS s FROM transfers WHERE from_id = ? AND at > ?'),
   insertTransfer: db.prepare('INSERT INTO transfers (from_id, to_id, amount, at) VALUES (?, ?, ?, ?)'),
   creditCash: db.prepare('UPDATE users SET cash = cash + ? WHERE id = ?'),
@@ -650,7 +660,7 @@ app.use(express.json({ limit: '2kb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('X-Frame-Options', 'DENY');
+  if (process.env.TEST_FRAME !== '1') res.setHeader('X-Frame-Options', 'DENY');   // (TEST_FRAME=1: tests only, lets the test browser show the creator frame from this server)
   res.setHeader('Access-Control-Allow-Origin', CLIENT_ORIGIN);
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -1064,7 +1074,7 @@ function snapshot(key) {
       if (p.vip > 0) o.vp = p.vip;
       if (p.look2) o.v2 = look2Str(p.look2);
       if (p.ara) o.ar = p.araV;
-      if (p.lv) o.lv = 1;
+      if (p.lv) o.lv = p.lv;
       if (p.eyes && p.eyes !== 'brown') o.e = p.eyes;
       if (p.skin) o.s = p.skin;
       if (p.hair && p.hair !== 'brown') o.h = p.hair;
@@ -1208,6 +1218,132 @@ function skillsInfo(p) {
     return { id, label: SKILLS[id].label, level: pr.level, into: pr.into, need: pr.need, modes };
   });
 }
+
+// ---------- Property and neighbourhood security (rules in security.js) ----------
+const gameHourNow = () => Math.floor((world.gameMin % 1440) / 60);
+const secOf = (rec) => (rec.house.sec || (rec.house.sec = SEC.emptySec()));
+function secView(rec) {
+  const s = secOf(rec), now = Date.now(), hr = gameHourNow(), r = SEC.rating(s, now, hr);
+  const duty = (g) => now < g.until && (g.sh === 2 || (g.sh === 0 ? hr >= 6 && hr < 18 : hr >= 18 || hr < 6));
+  return {
+    auto: s.auto, score: r.score, cat: r.cat, powered: r.powered, perDay: SEC.upkeepPerDay(s) + SEC.guardsPerDay(s), upkeepDay: SEC.upkeepPerDay(s), guardDay: SEC.guardsPerDay(s),
+    daysLeft: SEC.upkeepPerDay(s) ? Math.max(0, Math.round(((s.upTo - now) / SEC.DAY_MS) * 10) / 10) : null,
+    items: SEC.ITEM_IDS.map((k) => ({ id: k, lv: s[k], on: r.parts[k].on, pts: r.parts[k].pts })),
+    guards: s.guards.map((g) => ({ t: g.t, sh: g.sh, pay: SEC.salaryOf(g), daysLeft: Math.max(0, Math.round(((g.until - now) / SEC.DAY_MS) * 10) / 10), onDuty: duty(g) })),
+  };
+}
+const secRating = (rec) => (rec && rec.house && rec.house.cfg ? SEC.rating(secOf(rec), Date.now(), gameHourNow()).score : 0);
+const HOOD_CACHE = {};
+const hoodBonusMap = (city) => {   // how much the well-protected houses in each zone lift that zone, refreshed every 30 s
+  const c = HOOD_CACHE[city]; if (c && Date.now() - c.at < 30000) return c.map;
+  const map = new Map(), lots = CITY_CTX[city].layout.lots;
+  for (const [id, rec] of LOTS[city]) { const sc = secRating(rec); if (!sc || !lots[id]) continue; const [i, j] = SEC.zoneOf(lots[id].x, lots[id].z), k = `${i},${j}`; map.set(k, Math.min(12, (map.get(k) || 0) + sc / 12)); }
+  HOOD_CACHE[city] = { at: Date.now(), map }; return map;
+};
+const ZONE_NAMES = new Map();
+// A zone is named after the longest named road inside it ("Osborne Road area"), from the OpenStreetMap data; a plain code if it has none.
+function zoneLabel(city, i, j) {
+  const key = `${city}:${i},${j}`; let n = ZONE_NAMES.get(key); if (n) return n;
+  n = SEC.zoneName(i, j);
+  try {
+    const hub = REAL.get(city);
+    if (hub) {
+      const cx = (i + 0.5) * SEC.ZONE, cz = (j + 0.5) * SEC.ZONE, t = hub.tileJson(Math.floor((cx + hub.half) / hub.T), Math.floor((cz + hub.half) / hub.T));
+      const len = new Map();
+      for (const r of (t && t.roads) || []) if (r.n) for (let q = 1; q < r.p.length; q++) {
+        const a = r.p[q - 1], b = r.p[q], mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2;
+        if (Math.floor(mx / SEC.ZONE) === i && Math.floor(mz / SEC.ZONE) === j) len.set(r.n, (len.get(r.n) || 0) + Math.hypot(b[0] - a[0], b[1] - a[1]));
+      }
+      let best = '', bl = 0; for (const [name, l] of len) if (l > bl) { bl = l; best = name; }
+      if (best) n = `${best} area`;
+    }
+  } catch { /* keep the code name */ }
+  ZONE_NAMES.set(key, n); return n;
+}
+const HOOD_ADJ = {};   // city -> { 'i,j': points }, room for city events and government work later
+function hoodAt(city, x, z) {
+  const ctx = CITY_CTX[city]; if (!ctx) return null;
+  const [i, j] = SEC.zoneOf(x, z), k = `${i},${j}`;
+  const police = ctx.layout.doors.police ? [ctx.layout.doors.police] : [];
+  const score = SEC.zoneScore(city, i, j, police, hoodBonusMap(city).get(k) || 0, (HOOD_ADJ[city] && HOOD_ADJ[city][k]) || 0);
+  return { key: `${city}:${k}`, name: zoneLabel(city, i, j), score, cat: SEC.categoryOf(score) };
+}
+const sendHood = (p, force) => {
+  if (p.room !== 'street') { if (p.hoodKey) { p.hoodKey = ''; p.socket.emit('hood', null); } return; }
+  const h = hoodAt(p.city, p.x, p.z); if (!h) return;
+  const sig = `${h.key}:${h.cat}`; if (!force && p.hoodKey === sig) return;
+  p.hoodKey = sig; p.hood = h; p.socket.emit('hood', { name: h.name, cat: h.cat, score: h.score });
+};
+setInterval(() => { for (const p of players.values()) if (p.socket) sendHood(p); }, 2000).unref();
+// Automatic payment of guards and security equipment, one day at a time, from the owner's cash (online or offline).
+// Takes `amount` from cash first, then from the savings balance of an open bank account. Works for online owners and offline ones.
+function secTake(o, row, bk, id, amount) {
+  const cash = o ? o.cash : row.cash, bal = bk && bk.open ? bk.bal : 0;
+  if (cash + bal < amount) return false;
+  const fromCash = Math.min(cash, amount), fromBank = amount - fromCash;
+  if (o) o.cash -= fromCash; else if (fromCash) { q.creditCash.run(-fromCash, id); row.cash -= fromCash; }
+  if (fromBank) bk.bal -= fromBank;
+  return true;
+}
+function secAutoTick() {
+  const now = Date.now();
+  for (const city of CITY_IDS) for (const [id, rec] of LOTS[city]) {
+    const s = rec.house && rec.house.sec; if (!s || !s.auto || SEC.isEmpty(s)) continue;
+    const due = SEC.dueNow(s, now); if (!due.length) continue;
+    const o = byUser.get(rec.owner), row = o ? null : q.userById.get(rec.owner);
+    if (!o && !row) continue;
+    const bk = o ? o.bank : parseBank(row.bank), bankBefore = bk.bal;
+    let paid = 0, lapsed = false;
+    for (const d of due) {
+      if (!secTake(o, row, bk, rec.owner, d.cost)) { lapsed = true; continue; }
+      paid += d.cost; SEC.payOne(s, d, now);
+    }
+    if (!o && bk.bal !== bankBefore) q.setBank.run(JSON.stringify(bk), rec.owner);
+    if (paid) { if (o) notice(o, `Security paid automatically: ₦${paid}.`); saveLot(city, id); }
+    if (lapsed && (!s.warnedAt || now - s.warnedAt > 6 * 3600 * 1000)) { s.warnedAt = now; if (o) notice(o, 'Not enough cash or savings to pay your security. Guards and equipment will stop working.'); }
+  }
+}
+setInterval(secAutoTick, Number(process.env.SEC_TICK_MS) || 60000).unref();
+
+
+// ---------- Random NPC street robbery (rules in robbery.js) ----------
+// Only online players, only on foot in the street, never inside a house, shop or bunker, never offline. Pocket cash only; the bank is untouched.
+const robRand = () => (process.env.ROBBERY_RAND !== undefined ? Number(process.env.ROBBERY_RAND) : Math.random());
+const robCtx = (p) => ({ level: levelNow(p.bank.prog), day: dayKey(), inRace: Boolean(raceOf(p)) });
+function robberyStart(p, force) {
+  const hood = hoodAt(p.city, p.x, p.z) || { score: 50, cat: 'Moderate' }, now = Date.now(), ctx = robCtx(p);
+  if (p.rob) return;
+  const amount = ROB.takeAmount(p.cash);
+  p.rob = { id: Math.random().toString(36).slice(2, 8), amount, zone: hood.score, until: now + ROB.CFG.answerMs };
+  p.robLast = now;
+  p.robDay = p.robDay && p.robDay.d === ctx.day ? { d: ctx.day, n: p.robDay.n + 1 } : { d: ctx.day, n: 1 };
+  p.stress = clampStress(p.stress + 4);
+  p.socket.emit('robbery', { id: p.rob.id, amount, ms: ROB.CFG.answerMs, canCall: ROB.callAvailable(hood.score), area: hood.cat });
+  p.rob.timer = setTimeout(() => robberyAnswer(p, 'cooperate', p.rob && p.rob.id), ROB.CFG.answerMs + 500);
+}
+function robberyAnswer(p, choice, id) {
+  const r = p.rob; if (!r || r.id !== id || !p.socket.connected) return;
+  clearTimeout(r.timer); p.rob = null;
+  if (p.room !== 'street') { p.socket.emit('robberyResult', { win: true, lose: 0, text: 'You slipped inside and lost him.' }); return; }
+  const lvl = levelNow(p.bank.prog);
+  const res = ROB.resolve(choice, p, { amount: r.amount, stamina: p.attrs.stamina, defence: defenceRating(p.attrs, lvl), zoneScore: r.zone, canCall: ROB.callAvailable(r.zone) }, robRand);
+  p.cash = Math.max(0, p.cash - res.lose);
+  if (res.hurt) p.health = Math.max(1, p.health - res.hurt);
+  p.socket.emit('robberyResult', { win: res.win, lose: res.lose, text: res.text, hurt: res.hurt });
+  notice(p, res.text);
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const p of players.values()) {
+    if (!p.socket || !p.socket.connected) continue;
+    const ctx = robCtx(p);
+    if (!ROB.eligible(p, now, ctx)) continue;
+    const hood = hoodAt(p.city, p.x, p.z); if (!hood) continue;
+    if (Math.random() < ROB.chance(hood.score, gameHourNow(), defenceRating(p.attrs, ctx.level))) robberyStart(p);
+  }
+}, Number(process.env.ROBBERY_TICK_MS) || ROB.CFG.tickMs).unref();
+const sendAraShop = (p) => p.socket.emit('araShop', { items: PREMIUM_ITEMS.map((x) => ({ key: x.key, label: x.label, group: x.group, price: x.price })), owned: [...p.araOwn], vip: p.vip > 0 });
+const sendAttrs = (p) => p.socket.emit('attrs', attrsInfo(p.attrs, levelNow(p.bank.prog)));
 const sendSkills = (p) => p.socket.emit('skills', skillsInfo(p));
 function phonesInfo(p) {
   return {
@@ -2036,7 +2172,7 @@ function bankApply(p, res) {
   return true;
 }
 const sendJobs = (p) => p.socket.emit('jobs', jobsInfo(p));
-const wellnessOf = (p) => ({ stress: Math.round(p.stress), sick: p.sick, burnout: p.burnout });
+const wellnessOf = (p) => ({ health: Math.round(p.health), stress: Math.round(p.stress), sick: p.sick, burnout: p.burnout });
 
 // City events: one at a time, for everyone. Rules for each one live in world.js.
 function startEvent(id) {
@@ -2091,7 +2227,7 @@ function dropLive(userId) {
 function save(p) {
   let room = p.trip ? p.trip.to : p.room; // a traveller is saved at their destination
   if (room === 'friendhome') room = 'street'; // a visitor wakes up outside next time
-  q.saveUser.run(p.cash, round1(p.food), round1(p.energy), round1(p.fun), round1(p.social), round1(p.clean), round1(p.toilet), room, JSON.stringify(p.story), p.lastWork, JSON.stringify(p.bills), JSON.stringify(p.skills), p.jobId, p.job2Id, p.lastWork2 || 0, serializePhones(p.handsets), p.city, p.homeCity, round1(p.stress), p.sick ? 1 : 0, p.burnout ? 1 : 0, JSON.stringify(p.vehicles), JSON.stringify(p.net), round1(p.rep), JSON.stringify(p.bank), JSON.stringify(p.home), JSON.stringify(p.wardrobe), JSON.stringify(p.fines), p.jailUntil || 0, Date.now(), JSON.stringify(p.garage), p.userId);
+  q.saveUser.run(p.cash, round1(p.food), round1(p.energy), round1(p.fun), round1(p.social), round1(p.clean), round1(p.toilet), room, JSON.stringify(p.story), p.lastWork, JSON.stringify(p.bills), JSON.stringify(p.skills), p.jobId, p.job2Id, p.lastWork2 || 0, serializePhones(p.handsets), p.city, p.homeCity, round1(p.stress), p.sick ? 1 : 0, p.burnout ? 1 : 0, JSON.stringify(p.vehicles), JSON.stringify(p.net), round1(p.rep), JSON.stringify(p.bank), JSON.stringify(p.home), JSON.stringify(p.wardrobe), JSON.stringify(p.fines), p.jailUntil || 0, Date.now(), JSON.stringify(p.garage), round1(p.health), JSON.stringify(p.attrs), p.userId);
   q.saveExtra.run(p.laptop, p.job3Id, p.lastWork3 || 0, JSON.stringify(p.jobCity || {}), JSON.stringify(p.staff || {}), p.userId);
 }
 function saveAll() {
@@ -2126,11 +2262,30 @@ process.on('SIGTERM', shutdown);
 // Boxes you cannot walk through where you are now: the room's own props plus, at home, the furniture placed there.
 const _houseSolidsCache = new WeakMap();
 const houseSolids = (cfg, lv = 0) => { let s = _houseSolidsCache.get(cfg); if (!s) { s = {}; _houseSolidsCache.set(cfg, s); } if (!s[lv]) s[lv] = HS.solids(cfg, lv); return s[lv]; };
+// Bunker access: the owner and the friends they invited, up to the bunker's capacity (the owner counts).
+const bunkerAllowed = (p, rec) => Boolean(rec && rec.house && rec.house.cfg && rec.house.cfg.sd && (rec.owner === p.userId || (rec.house.bunker || []).includes(p.userId)));
+const bunkerInside = (p, rec) => { let n = 0; for (const o of players.values()) if (o !== p && o.room === 'biz' && o.city === p.city && o.bizLot === p.bizLot && o.lv === -1) n++; return n; };
+const bunkerOpenFor = (p, rec) => bunkerAllowed(p, rec) && bunkerInside(p, rec) < HS.bunkerCapacity(rec.house.cfg);
+const _lockCache = new WeakMap();
+const bunkerLock = (cfg) => { let b = _lockCache.get(cfg); if (!b) { const q = HS.stairRect(cfg, cfg.sd); b = [q.x0 - 0.2, q.z0 - 0.2, q.x1 + 0.2, q.z1 + 0.2]; _lockCache.set(cfg, b); } return b; };
+const bunkerStairsAt = (cfg, p) => HS.stairT(cfg, p.x, p.z, cfg.sd) >= 0;
+function bunkerEject(o, rec) {   // put someone back at the top of the stairs, on the ground floor
+  const cfg = rec.house.cfg, [dx, dz] = HS.DIRS[cfg.sd.r], c = HS.cellCenter(cfg, cfg.sd.x - dx, cfg.sd.z - dz);
+  o.lv = 0; o.x = o.tx = c.x; o.z = o.tz = c.z; o.path = null; o.run = false;
+}
 const houseCfgOf = (p) => { if (p.room !== 'biz') return null; const rec = LOTS[p.city].get(p.bizLot); return rec && rec.house && rec.house.cfg ? rec.house.cfg : null; };
 function extraSolids(p) {
   if (p.room === HOME) return homeSolids(p.home);
   if (p.room === 'friendhome') { const host = byUser.get(p.visiting); return host ? homeSolids(host.home) : []; }
-  if (p.room === 'biz') { const rec = LOTS[p.city].get(p.bizLot); if (rec && rec.house && rec.house.cfg) return houseSolids(rec.house.cfg, p.lv || 0); }
+  if (p.room === 'biz') {
+    const rec = LOTS[p.city].get(p.bizLot);
+    if (rec && rec.house && rec.house.cfg) {
+      const cfg = rec.house.cfg;
+      // The bunker stairs are locked for anyone who was not invited, and when the bunker is full.
+      if (cfg.sd && (p.lv || 0) === 0 && !bunkerOpenFor(p, rec)) return houseSolids(cfg, 0).concat([bunkerLock(cfg)]);
+      return houseSolids(cfg, p.lv || 0);
+    }
+  }
   return null;
 }
 const HOSPITAL_BEDS = [{ x: -8, z: -5.9 }, { x: -1, z: -5.9 }]; // the middle bed holds the ambient patient
@@ -2400,6 +2555,46 @@ const payUser = (userId, amount, text) => {
   const o = [...players.values()].find((x) => x.userId === userId);
   if (o) { o.cash += amount; if (text) notice(o, text); } else q.creditCash.run(amount, userId);
 };
+// ----- Furniture for built houses: bought at the Home Store into your stock, placed in the House Builder (which only charges for the structure).
+const STOCK_MAX = 60;
+function parseStock(t) {
+  let o = {}; try { o = JSON.parse(t || '{}'); } catch { /* empty */ }
+  const out = {};
+  if (o && typeof o === 'object') for (const k of HS.FURN_IDS) { const n = Math.floor(Number(o[k])); if (n > 0) out[k] = Math.min(STOCK_MAX, n); }
+  return out;
+}
+// How many of each kind are placed across a player's built houses (skip = 'city:id' of the one being edited).
+function houseUsed(userId, skip = '') {
+  const used = {};
+  for (const c of CITY_IDS) for (const [id, rec] of LOTS[c]) {
+    if (rec.owner !== userId || !rec.house || !rec.house.cfg || skip === `${c}:${id}`) continue;
+    for (const [k, n] of Object.entries(HS.furnCount(rec.house.cfg))) used[k] = (used[k] || 0) + n;
+  }
+  return used;
+}
+function stockMissing(p, cfg, skip) {
+  const need = HS.furnCount(cfg), used = houseUsed(p.userId, skip), out = [];
+  for (const [k, n] of Object.entries(need)) { const free = Math.max(0, (p.houseStock[k] || 0) - (used[k] || 0)); if (n > free) out.push({ k, n: n - free }); }
+  return out;
+}
+const missingText = (m) => `Buy at the Home Store first: ${m.map((x) => `${x.n}× ${HS.FURN[x.k].label}`).join(', ')}.`;
+function sendStock(p) {
+  p.socket.emit('houseStock', { stock: p.houseStock, used: houseUsed(p.userId), list: HS.FURN_IDS.map((k) => ({ k, label: HS.FURN[k].label, price: HS.FURN[k].price, icon: HS.FURN[k].icon })), back: SELL_BACK });
+}
+// One time: furniture that was charged inside the builder is refunded in cash and taken out of the houses; owners buy it again at the Home Store.
+if (!q.getWorld.get('house_furn_refund_v1')) {
+  const owed = new Map();
+  for (const c of CITY_IDS) for (const [id, rec] of LOTS[c]) {
+    if (!rec.house) continue;
+    let touched = false;
+    if (rec.house.cfg) { const v = HS.costOf(rec.house.cfg).furnitureValue; if (v > 0) { owed.set(rec.owner, (owed.get(rec.owner) || 0) + v); touched = true; } HS.clearFurn(rec.house.cfg); }
+    if (rec.house.draft) { HS.clearFurn(rec.house.draft); touched = true; }
+    if (touched) saveLot(c, id);
+  }
+  for (const [uid, v] of owed) if (uid) q.creditCash.run(Math.round(v), uid);
+  q.setWorld.run('house_furn_refund_v1', '1');
+  if (owed.size) console.log(`house furniture refunded to ${owed.size} owner(s): ${[...owed].map(([u, v]) => u + '=' + v).join(', ')}`);
+}
 const lotViews = (city) => CITY_CTX[city].layout.lots.map((l) => {
   const rec = LOTS[city].get(l.id);
   return { id: l.id, owner: rec ? rec.ownerName : null, kind: rec && rec.biz ? rec.biz.kind : null, name: rec && rec.biz ? rec.biz.name : null, level: rec && rec.biz ? rec.biz.level : 0, soldOut: Boolean(rec && rec.biz && rec.biz.stock <= 0), ask: rec && rec.ask ? rec.ask : 0, rent: rec && rec.rentAsk && !rec.lease ? rec.rentAsk : 0, leased: Boolean(rec && rec.lease), house: rec && rec.house && rec.house.cfg ? rec.house.cfg : null, price: rec ? 0 : landNow(city, l) };
@@ -2770,6 +2965,10 @@ io.on('connection', (socket) => {
     billState: Object.fromEntries(BILL_IDS.map((id) => [id, billStatus(bills[id])])),
     payTimes: [],
     skills: parseSkills(saved.skills),
+    attrs: parseAttrs(saved.attrs),
+    trainCd: {},
+    joinedAt: Date.now(),
+    rob: null,
     vehicles: parseVehicles(saved.vehicles),
     net: parseNet(saved.net),
     npcCd: {},
@@ -2780,6 +2979,7 @@ io.on('connection', (socket) => {
     bankTimes: [],
     crCd: {},
     home: parseHome(saved.home),
+    houseStock: parseStock(saved.house_stock),
     garage: parseGarage(saved.garage, new Set(Object.keys(VEHICLES))),
     homeTimes: [],
     wardrobe: parseWardrobe(saved.wardrobe),
@@ -2788,6 +2988,7 @@ io.on('connection', (socket) => {
     look2: parseLook2(saved.look2),
     ara: (() => { try { return saved.ara ? cleanAra(JSON.parse(saved.ara)) : null; } catch { return null; } })(),
     araV: Number.isInteger(saved.ara_v) ? saved.ara_v : 0,
+    araOwn: (() => { try { return new Set((JSON.parse(saved.ara_own || '[]') || []).filter((k) => PREMIUM_BY_KEY.has(k))); } catch { return new Set(); } })(),
     body: saved.body === 'woman' ? 'woman' : 'man',
     eyes: EYE_IDS.includes(saved.eyes) ? saved.eyes : 'brown',
     skin: Number.isInteger(saved.skin) && saved.skin >= 0 && saved.skin < SKIN_COUNT ? saved.skin : 0,
@@ -2808,6 +3009,7 @@ io.on('connection', (socket) => {
     finesSig: null,
     fashionTimes: [],
     socialTimes: [],
+    stockTimes: [],
     dmTimes: [],
     friendsDirty: true,
     friendsAt: 0,
@@ -2835,6 +3037,7 @@ io.on('connection', (socket) => {
     sick: Boolean(saved.sick),
     burnout: Boolean(saved.burnout),
     sickMin: 0,
+    health: Number.isFinite(saved.health) ? Math.max(1, Math.min(100, saved.health)) : 100,
     lastStudy: 0,
     lastJobChange: 0,
     warnedClose: false,
@@ -2872,7 +3075,7 @@ io.on('connection', (socket) => {
   byUser.set(user.id, p);
   socket.join(spaceKey(room, user.id, p.city));
   socket.emit('welcome', {
-    needLook: saved.look_done === 0 || !p.look2,   // everyone chooses one of the new characters once
+    needAra: !p.ara,   // everyone builds a 3D character (new accounts, and old players who still have the classic one); the classic body is for NPCs only
     startDay: Math.floor((Number(saved.start_min) || 0) / DAY_MIN),
     id: socket.id,
     username: user.username,
@@ -2889,6 +3092,8 @@ io.on('connection', (socket) => {
   socket.emit('event', eventInfo());
   sendBills(p);
   sendSkills(p);
+  sendAttrs(p);
+  sendAraShop(p);
   sendPeople(p);
   grandfather(p.bank.prog, p.cash + p.bank.bal);
   sendBank(p, true);
@@ -2928,14 +3133,34 @@ io.on('connection', (socket) => {
   // The 3D character (optional). null goes back to the classic character. Premium items are refused unless owned.
   socket.on('setAra', (v) => {
     if (!allow(p.socialTimes, 6, 10000)) return;
-    if (v === null) { p.ara = null; p.araV += 1; q.setAra.run(null, p.araV, p.userId); return notice(p, 'Back to your classic character.'); }
+    const fail = (msg) => { notice(p, msg); socket.emit('araResult', { ok: false, msg }); };
+    if (v === null) return fail('Everyone has a 3D character now.');
     const a = cleanAra(v);
-    if (!a) return notice(p, 'That character could not be saved.');
-    const prem = araPremium(a);
-    if (prem.length && !(p.vip > 0)) return notice(p, `Premium items need VIP (Look → VIP): ${prem.slice(0, 4).join(', ')}${prem.length > 4 ? '…' : ''}.`);
+    if (!a) return fail('That character could not be saved.');
+    // Premium items must be bought (Boutique > 3D Styles). A subscriber (VIP) may wear any of them while the subscription lasts.
+    const locked = premiumKeys(a).filter((k) => !p.araOwn.has(k));
+    if (locked.length && !(p.vip > 0)) {
+      const names = locked.slice(0, 3).map((k) => `${PREMIUM_BY_KEY.get(k).label} (₦${PREMIUM_BY_KEY.get(k).price})`).join(', ');
+      return fail(`Locked items: ${names}${locked.length > 3 ? ` and ${locked.length - 3} more` : ''}. Buy them in the Boutique under 3D Styles, or pick free ones.`);
+    }
     p.ara = a; p.araV += 1;
     q.setAra.run(JSON.stringify(a), p.araV, p.userId);
+    // Shops and body-specific items follow the 3D character: the low end of the slider is a woman, the high end a man.
+    { const nb = Number(a.gender) < 0.5 ? 'woman' : 'man'; if (nb !== p.body) { p.body = nb; db.prepare('UPDATE users SET body = ? WHERE id = ?').run(nb, p.userId); } }
     notice(p, 'Your 3D character is saved.');
+    socket.emit('araResult', { ok: true, msg: 'Saved.' });
+  });
+  // The Boutique's 3D Styles: premium creator items are bought one by one and kept forever.
+  socket.on('araShopGet', () => { if (allow(p.socialTimes, 12, 10000)) sendAraShop(p); });
+  socket.on('araBuy', (req) => {
+    if (!req || typeof req.key !== 'string' || !allow(p.socialTimes, 12, 10000)) return;
+    const it = PREMIUM_BY_KEY.get(req.key); if (!it) return;
+    if (p.araOwn.has(it.key)) return notice(p, `You already own ${it.label}.`);
+    if (p.cash < it.price) return notice(p, `Not enough cash. ${it.label} costs ₦${it.price}.`);
+    p.cash -= it.price; p.araOwn.add(it.key);
+    q.setAraOwn.run(JSON.stringify([...p.araOwn]), p.userId);
+    notice(p, `${it.label} unlocked. Wear it in the character creator.`);
+    sendAraShop(p);
   });
   // Someone else's 3D character settings (the browser asks once, when it sees a new version in the snapshot).
   socket.on('araGet', (sid) => {
@@ -3232,6 +3457,25 @@ io.on('connection', (socket) => {
     if (after > before) sendJobs(p);
   });
 
+  // Request: a gym session. Builds one of the four trained attributes (limits and diminishing returns are in attrs.js).
+  socket.on('train', (id) => {
+    if (typeof id !== 'string' || !has(PROGRAMS, id)) return;
+    const pr = PROGRAMS[id];
+    if (p.trip) return notice(p, 'Wait until you arrive.');
+    if (pr.room === 'house') { const hu = houseUse(p); if (!hu || !hu.own || !hu.kinds.has('treadmill')) return notice(p, 'Use a treadmill in your own house.'); }
+    else if (p.room !== pr.room) return notice(p, 'Go to the Gym to train.');
+    if (p.shift) return notice(p, 'Finish your shift first.');
+    if (p.health < 15) return notice(p, 'You are too weak to train. Eat and rest first.');
+    if (p.cash < pr.cost) return notice(p, `Not enough cash. ${pr.label} costs ₦${pr.cost}.`);
+    if (p.energy < pr.energy) return notice(p, 'You are too tired to train.');
+    const r = trainAttr(p.attrs, id, Date.now(), p.trainCd);
+    if (!r.ok) return notice(p, r.why);
+    p.cash -= pr.cost; p.energy = Math.max(0, p.energy - pr.energy); p.clean = Math.max(0, p.clean - 8);
+    p.anim = { k: id === 'weights' ? 1 : id === 'cardio' || id === 'treadmill' ? 3 : 2, until: Date.now() + 5000 };
+    notice(p, `${pr.label}: ${pr.text} +${r.gain}. ${r.left} session${r.left === 1 ? '' : 's'} left today.`);
+    progGain(p, 'act'); sendAttrs(p);
+  });
+
   // Requests: take a job at the Jobs Center, or quit the one you have.
   socket.on('applyJob', (id) => {
     const job = jobById(id);
@@ -3312,6 +3556,7 @@ io.on('connection', (socket) => {
     if (p.cash < SICK.medicineCost) return notice(p, `Medicine costs ₦${SICK.medicineCost.toLocaleString('en-US')}.`);
     p.cash -= SICK.medicineCost;
     p.sick = false;
+    p.health = Math.min(100, p.health + 30);
     p.sickMin = 0;
     notice(p, 'You took the medicine and feel much better.');
   });
@@ -4047,13 +4292,15 @@ io.on('connection', (socket) => {
       const l = CITY_CTX[c].layout.lots[id];
       const mc = HS.maxCells(l);
       const built = rec.house && rec.house.cfg ? rec.house.cfg : null;
-      out.push({ city: c, cityName: CITIES[c].name, id, lotW: l.w, lotD: l.d, max: mc, hasBiz: Boolean(rec.biz), leased: Boolean(rec.lease), built, livein: p.livein === `${c}:${id}`, draft: rec.house ? rec.house.draft : null, open: Boolean(rec.house && rec.house.open), cost: built ? HS.costOf(built) : null });
+      out.push({ city: c, cityName: CITIES[c].name, id, lotW: l.w, lotD: l.d, max: mc, hasBiz: Boolean(rec.biz), leased: Boolean(rec.lease), built, livein: p.livein === `${c}:${id}`, draft: rec.house ? rec.house.draft : null, open: Boolean(rec.house && rec.house.open), cost: built ? HS.costOf(built) : null, sec: built ? secView(rec) : null, bunker: built && built.sd ? { cells: HS.bunkerCells(built), capacity: HS.bunkerCapacity(built), invited: (rec.house.bunker || []).map((id) => (q.userById.get(id) || {}).name).filter(Boolean) } : null });
     }
     return out;
   };
   const sendHouses = () => socket.emit('houses', {
     lots: houseLots(),
     presets: HS.PRESET_IDS.map((k) => ({ id: k, label: HS.PRESETS[k].label, text: HS.PRESETS[k].text, cfg: HS.presetCfg(k), cost: HS.costOf(HS.presetCfg(k)).total })),
+    stock: p.houseStock,
+    secCatalog: { items: SEC.ITEM_IDS.map((k) => ({ id: k, label: SEC.ITEMS[k].label, icon: SEC.ITEMS[k].icon, text: SEC.ITEMS[k].text, price: SEC.ITEMS[k].price, pts: SEC.ITEMS[k].pts, up: SEC.ITEMS[k].up })), guards: SEC.GUARDS, shifts: SEC.SHIFTS, payDays: SEC.PAY_DAYS, max: SEC.MAX_GUARDS, hireDays: SEC.HIRE_DAYS },
     catalog: { furn: HS.FURN, foundations: HS.FOUNDATIONS, roofs: HS.ROOFS, floors: HS.FLOORS, prices: HS.PRICES, limits: HS.LIMITS, refund: HS.REFUND_SHARE },
   });
   const houseRec = (req) => { const rec = req && typeof req === 'object' && CITY_CTX[req.city] ? LOTS[req.city].get(req.id) : null; return rec && rec.owner === p.userId ? rec : null; };
@@ -4065,7 +4312,7 @@ io.on('connection', (socket) => {
     if (!allow(p.socialTimes, 20, 10000)) return;
     const cfg = HS.sanitize(req.cfg);
     if (!cfg) return notice(p, 'That design could not be saved.');
-    rec.house = { s: rec.house && rec.house.cfg ? 'built' : 'draft', cfg: rec.house ? rec.house.cfg : null, draft: cfg, open: Boolean(rec.house && rec.house.open) };
+    rec.house = { s: rec.house && rec.house.cfg ? 'built' : 'draft', cfg: rec.house ? rec.house.cfg : null, draft: cfg, open: Boolean(rec.house && rec.house.open), bunker: rec.house && rec.house.bunker ? rec.house.bunker : [], sec: rec.house && rec.house.sec };
     saveLot(req.city, req.id);
     sendHouses();
   });
@@ -4076,7 +4323,8 @@ io.on('connection', (socket) => {
     const mc = HS.maxCells(l);
     const v = HS.validate(req.cfg, mc.w, mc.d);
     const old = rec.house && rec.house.cfg ? HS.costOf(rec.house.cfg).total : 0;
-    socket.emit('houseChecked', { city: req.city, id: req.id, ok: v.ok, why: v.why || '', cost: v.cfg ? HS.costOf(v.cfg) : null, charge: v.ok ? HS.renovationCharge(old, v.cost.total) : 0, old });
+    const miss = v.ok ? stockMissing(p, v.cfg, `${req.city}:${req.id}`) : [];
+    socket.emit('houseChecked', { city: req.city, id: req.id, ok: v.ok && !miss.length, why: miss.length ? missingText(miss) : v.why || '', missing: miss, cost: v.cfg ? HS.costOf(v.cfg) : null, charge: v.ok ? HS.renovationCharge(old, v.cost.total) : 0, old });
   });
   socket.on('houseBuild', (req) => {
     const rec = houseRec(req);
@@ -4088,12 +4336,14 @@ io.on('connection', (socket) => {
     const mc = HS.maxCells(l);
     const v = HS.validate(req.cfg, mc.w, mc.d);
     if (!v.ok) return notice(p, v.why);
+    const miss = stockMissing(p, v.cfg, `${req.city}:${req.id}`);
+    if (miss.length) return notice(p, missingText(miss));
     const old = rec.house && rec.house.cfg ? HS.costOf(rec.house.cfg).total : 0;
     const charge = HS.renovationCharge(old, v.cost.total);
     if (charge > 0 && p.cash < charge) return notice(p, `That costs ₦${charge.toLocaleString('en-NG')}${old ? ' more' : ''}. You have ₦${Math.round(p.cash).toLocaleString('en-NG')}.`);
     p.cash -= charge;           // a negative charge is a refund
     const wasNew = !old;
-    rec.house = { s: 'built', cfg: v.cfg, draft: null, open: Boolean(rec.house && rec.house.open) };
+    rec.house = { s: 'built', cfg: v.cfg, draft: null, sec: rec.house && rec.house.sec, open: Boolean(rec.house && rec.house.open), bunker: v.cfg.sd && rec.house && rec.house.bunker ? rec.house.bunker.slice(0, HS.bunkerCapacity(v.cfg) - 1) : [] };
     saveLot(req.city, req.id);
     for (const o of [...players.values()]) if (o.room === 'biz' && o.city === req.city && o.bizLot === req.id) { if (o.userId !== p.userId) notice(o, 'The house was rebuilt.'); moveNow(o, 'biz', 0, 8); }
     notice(p, charge > 0 ? `${wasNew ? 'Your house is built' : 'Renovation done'}. You paid ₦${charge.toLocaleString('en-NG')}.` : `Renovation done. You got ₦${(-charge).toLocaleString('en-NG')} back for what you removed.`);
@@ -4122,12 +4372,92 @@ io.on('connection', (socket) => {
     notice(p, rec.house.open ? 'Anyone can visit your house now.' : 'Only friends can visit your house now.');
     sendHouses();
   });
+  // Who may use your bunker: you, plus friends you invite (up to its capacity, you included).
+  // Property security requests (owner only, house must be built). Equipment is bought level by level; guards and powered equipment need running costs paid.
+  const secRec = (req) => { const rec = houseRec(req); if (!rec || !rec.house || !rec.house.cfg) { notice(p, 'Build your house first.'); return null; } return allow(p.socialTimes, 20, 10000) ? rec : null; };
+  socket.on('secBuy', (req) => {
+    const rec = secRec(req); if (!rec || typeof req.item !== 'string' || !has(SEC.ITEMS, req.item)) return;
+    const s = secOf(rec), it = SEC.ITEMS[req.item], lv = s[req.item];
+    if (lv >= it.price.length) return notice(p, `${it.label} is already at its best.`);
+    if (p.cash < it.price[lv]) return notice(p, `Not enough cash. ${it.label} costs ₦${it.price[lv]}.`);
+    p.cash -= it.price[lv]; s[req.item] = lv + 1;
+    if (it.needs && Date.now() >= s.upTo) s.upTo = Date.now() + SEC.DAY_MS;   // the first day of running costs is included
+    notice(p, `${it.label} level ${lv + 1} installed.`);
+    saveLot(req.city, req.id); sendHouses();
+  });
+  socket.on('secGuard', (req) => {
+    const rec = secRec(req); if (!rec) return;
+    const s = secOf(rec), t = Number(req.tier), sh = Number(req.shift);
+    if (!Number.isInteger(t) || t < 0 || t >= SEC.GUARDS.length || !Number.isInteger(sh) || sh < 0 || sh > 2) return;
+    if (s.guards.length >= SEC.MAX_GUARDS) return notice(p, `You can have ${SEC.MAX_GUARDS} guards at most.`);
+    const g = { t, sh, until: 0 }, cost = SEC.salaryOf(g) * SEC.HIRE_DAYS;
+    if (p.cash < cost) return notice(p, `Not enough cash. Hiring a ${SEC.GUARDS[t].label.toLowerCase()} costs ₦${cost} (${SEC.HIRE_DAYS} days of pay up front).`);
+    p.cash -= cost; g.until = Date.now() + SEC.HIRE_DAYS * SEC.DAY_MS; s.guards.push(g);
+    notice(p, `${SEC.GUARDS[t].label} hired.`);
+    saveLot(req.city, req.id); sendHouses();
+  });
+  socket.on('secAuto', (req) => {
+    const rec = secRec(req); if (!rec) return;
+    secOf(rec).auto = Boolean(req.on);
+    notice(p, req.on ? 'Automatic payment is on.' : 'Automatic payment is off. Pay manually or protection will lapse.');
+    saveLot(req.city, req.id); sendHouses();
+  });
+  socket.on('secFire', (req) => {
+    const rec = secRec(req); if (!rec) return;
+    const s = secOf(rec), i = Number(req.index);
+    if (!Number.isInteger(i) || i < 0 || i >= s.guards.length) return;
+    s.guards.splice(i, 1); notice(p, 'Guard let go.');
+    saveLot(req.city, req.id); sendHouses();
+  });
+  socket.on('secPay', (req) => {
+    const rec = secRec(req); if (!rec) return;
+    const s = secOf(rec), days = Number(req.days);
+    if (!SEC.PAY_DAYS.includes(days)) return;
+    const cost = SEC.costFor(s, days);
+    if (!cost) return notice(p, 'You have no running costs to pay.');
+    if (p.cash < cost) return notice(p, `Not enough cash. ${days} day${days > 1 ? 's' : ''} of security costs ₦${cost}.`);
+    p.cash -= cost; SEC.pay(s, days);
+    notice(p, `Security paid for ${days} more day${days > 1 ? 's' : ''} (₦${cost}).`);
+    saveLot(req.city, req.id); sendHouses();
+  });
+  socket.on('robberyChoice', (req) => {
+    if (!req || typeof req.id !== 'string' || !ROB.CHOICES.includes(req.choice)) return;
+    robberyAnswer(p, req.choice, req.id);
+  });
+  if (process.env.TEST_TP === '1') socket.on('testRob', () => robberyStart(p, true));
+  socket.on('hoodGet', () => { if (allow(p.socialTimes, 12, 10000)) sendHood(p, true); });
+  socket.on('bunkerAccess', (req) => {
+    const rec = houseRec(req);
+    if (!rec || !rec.house || !rec.house.cfg || !rec.house.cfg.sd) return notice(p, 'There is no bunker on this lot.');
+    if (!allow(p.socialTimes, 20, 10000)) return;
+    const name = String(req.name || '').slice(0, 40);
+    const list = rec.house.bunker || (rec.house.bunker = []);
+    if (req.remove) {
+      const row = q.friendRows.all(p.userId).find((r) => r.name === name);
+      const id = row ? row.id : (q.userByName.get(name) || {}).id;
+      const at = list.indexOf(id);
+      if (at < 0) return;
+      list.splice(at, 1);
+      for (const o of players.values()) if (o.userId === id) { if (o.room === 'biz' && o.city === req.city && o.bizLot === req.id && (o.lv === -1 || bunkerStairsAt(rec.house.cfg, o))) bunkerEject(o, rec); notice(o, `${p.name} took away your access to their bunker.`); }
+      notice(p, `${name} can no longer use your bunker.`);
+    } else {
+      const row = q.friendRows.all(p.userId).find((r) => r.status === 'friend' && r.name === name);
+      if (!row) return notice(p, 'You can only invite your friends.');
+      if (list.includes(row.id)) return;
+      if (list.length + 1 >= HS.bunkerCapacity(rec.house.cfg)) return notice(p, `Your bunker holds ${HS.bunkerCapacity(rec.house.cfg)} people, you included. Make it bigger to invite more.`);
+      list.push(row.id);
+      const o = byUser.get(row.id); if (o) notice(o, `${p.name} gave you access to their bunker.`);
+      notice(p, `${name} can now use your bunker.`);
+    }
+    saveLot(req.city, req.id);
+    sendHouses();
+  });
   socket.on('houseDemolish', (req) => {
     const rec = houseRec(req);
     if (!rec || !rec.house || !rec.house.cfg) return notice(p, 'There is no house to demolish.');
     const back = Math.round(HS.houseValue(rec.house.cfg) * HS.REFUND_SHARE);
     for (const o of [...players.values()]) if (o.room === 'biz' && o.city === req.city && o.bizLot === req.id) { const l = CITY_CTX[req.city].layout.lots[req.id]; moveNow(o, 'street', l.door.x, l.door.z, req.city); notice(o, 'The house was demolished. You were shown out.'); }
-    rec.house = rec.house.draft ? { s: 'draft', cfg: null, draft: rec.house.draft, open: false } : null;
+    rec.house = rec.house.draft ? { s: 'draft', cfg: null, draft: rec.house.draft, open: false, bunker: [] } : null;
     p.cash += back;
     saveLot(req.city, req.id);
     notice(p, `House demolished. You got ₦${back.toLocaleString('en-NG')} back.`);
@@ -4460,6 +4790,31 @@ io.on('connection', (socket) => {
     if (!req || typeof req !== 'object') return;
     homeApply(p, recolorItem(p.home, req.uid, req.c));
   });
+  // Furniture for built houses: bought and sold at the Home Store only.
+  socket.on('houseStockBuy', (req) => {
+    const why = homeGate(p, 'homestore'); if (why) return notice(p, why);
+    const k = req && req.k; if (!HS.FURN[k]) return;
+    const n = Math.max(1, Math.min(10, Math.floor(Number(req.n)) || 1));
+    if ((p.houseStock[k] || 0) + n > STOCK_MAX) return notice(p, `You can own at most ${STOCK_MAX} of one kind.`);
+    const cost = HS.FURN[k].price * n;
+    if (p.cash < cost) return notice(p, `That costs ₦${cost.toLocaleString('en-NG')}. You have ₦${Math.round(p.cash).toLocaleString('en-NG')}.`);
+    p.cash -= cost; p.houseStock[k] = (p.houseStock[k] || 0) + n;
+    q.setStock.run(JSON.stringify(p.houseStock), p.userId);
+    progGain(p, 'buy'); progGain(p, 'spend', cost);
+    notice(p, `Bought ${n}× ${HS.FURN[k].label} for ₦${cost.toLocaleString('en-NG')}. Place it in the House Builder.`);
+    save(p); sendStock(p);
+  });
+  socket.on('houseStockSell', (req) => {
+    const why = homeGate(p, 'homestore'); if (why) return notice(p, why);
+    const k = req && req.k; if (!HS.FURN[k] || !(p.houseStock[k] > 0)) return;
+    if (p.houseStock[k] - (houseUsed(p.userId)[k] || 0) <= 0) return notice(p, 'All of those are placed in your houses. Take one out in the House Builder first.');
+    const back = Math.floor(HS.FURN[k].price * SELL_BACK);
+    p.houseStock[k] -= 1; if (!p.houseStock[k]) delete p.houseStock[k];
+    p.cash += back; q.setStock.run(JSON.stringify(p.houseStock), p.userId);
+    notice(p, `Sold ${HS.FURN[k].label} for ₦${back.toLocaleString('en-NG')}.`);
+    save(p); sendStock(p);
+  });
+  socket.on('houseStockGet', () => { if (allow(p.stockTimes, 12, 10000)) sendStock(p); });
   socket.on('homeSell', (uid) => {
     const why = homeGate(p, 'homestore');
     if (why) return notice(p, why);
@@ -5219,7 +5574,7 @@ setInterval(() => {
     }
   }
   // Stairs in a player-built house: climbing past the top of the stairs puts you on the upper floor, going down puts you back.
-  for (const p of players.values()) { if (p.room !== 'biz') continue; const hc = houseCfgOf(p); if (hc && hc.st) p.lv = HS.levelAfter(hc, p.lv || 0, p.x, p.z); else p.lv = 0; }
+  for (const p of players.values()) { if (p.room !== 'biz') continue; const hc = houseCfgOf(p); if (hc && (hc.st || hc.sd)) { const rec = LOTS[p.city].get(p.bizLot); if (hc.sd && !bunkerAllowed(p, rec) && ((p.lv || 0) === -1 || bunkerStairsAt(hc, p))) { bunkerEject(p, rec); notice(p, 'The bunker is private.'); } else p.lv = HS.levelAfter(hc, p.lv || 0, p.x, p.z); } else p.lv = 0; }
   for (const cityId of CITY_IDS) {
     for (const id of Object.keys(ROOMS)) {
       if (ROOMS[id].solo || id === 'biz') continue;
@@ -5328,6 +5683,17 @@ function healthTick() {
       p.sick = true;
       p.sickMin = 0;
       notice(p, 'You caught a cold! Rest, or buy medicine at the Pharmacy. You cannot work or study while sick.');
+    }
+    // Health: slowly drains when sick, starving or exhausted; recovers when fed and rested. It never kills for now (floor 1).
+    {
+      const before = p.health;
+      let dh = 0;
+      if (p.sick) dh -= 0.4;
+      if (p.food <= 0) dh -= 0.5;
+      if (p.energy <= 0) dh -= 0.3;
+      if (dh === 0 && p.food >= 30 && p.energy >= 20) dh = p.lying ? 1.2 : 0.6;
+      p.health = Math.max(1, Math.min(100, p.health + dh * dtMin));
+      if (before >= 25 && p.health < 25) notice(p, 'You are very weak. Eat, rest, and see the Pharmacy if you are sick.');
     }
     const overdue = BILL_IDS.filter((id) => p.billState[id] === 'overdue').length;
     const label = mood(p).label;

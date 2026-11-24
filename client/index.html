@@ -231,7 +231,15 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
     .modeWrap .mini:disabled { opacity: 0.55; cursor: default; background: transparent; color: var(--muted); border-color: var(--line); font-weight: 400; }
     .modeWhy { font-size: calc(11px * var(--fs)); color: var(--dim); margin-top: 2px; }
     .modeWhy.no { color: var(--bad); }
-    #stressRow { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 0.5px solid var(--track); }
+    #attrBox { padding: 4px 0 10px; border-bottom: 0.5px solid var(--track); margin-bottom: 8px; }
+    #attrBox .prHead { display: flex; justify-content: space-between; align-items: baseline; font-weight: 700; margin-bottom: 6px; }
+    #attrBox .prHead b { font-size: 20px; color: var(--hi); }
+    #attrBox .arow { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+    #attrBox .arow .nlabel { width: 112px; }
+    #attrBox .trainRow { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+    #attrBox .trainRow button { font-size: 12px; padding: 7px 6px; }
+    #attrBox .fine2 { font-size: 11px; opacity: .7; margin-top: 4px; }
+    #healthRow, #stressRow { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 0.5px solid var(--track); }
     #statusRow .pill { background: #7a2f2f; color: #ffc4b8; }
     #peopleBtn { background: var(--bg2); color: var(--text); border: 0.5px solid var(--line); }
     #peopleBadge { position: absolute; top: -4px; right: -4px; width: 12px; height: 12px; border-radius: 50%; background: var(--good); border: 2px solid var(--panel); }
@@ -299,6 +307,12 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
     #friendsPanel input { width: 100%; box-sizing: border-box; height: 40px; border-radius: 10px; border: 1px solid var(--line, #5a4b7a); background: var(--bg2); color: inherit; padding: 0 10px; font-size: 16px; }
     #friendsPanel .inrow { display: flex; gap: 8px; margin: 6px 0; }
     #friendsPanel .inrow input { flex: 1; width: auto; }
+    #friendsPanel .inrow .mini { flex: none; }
+    .dmField { position: relative; flex: 1; min-width: 0; }
+    #friendsPanel .dmField input { width: 100%; padding-left: 42px; }
+    .dmMoney { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); width: 34px; height: 32px; border: 0; border-radius: 8px; background: transparent; font-size: 18px; line-height: 1; cursor: pointer; padding: 0; }
+    .dmMoney.on { background: #3ddc97; }
+    .dmField.money input { border-color: #3ddc97; }
     #dmBox { max-height: 34vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 6px 0; }
     .dm { max-width: 80%; padding: 8px 10px; border-radius: 12px; font-size: calc(14px * var(--fs)); line-height: 1.35; overflow-wrap: anywhere; }
     .dm.mine { align-self: flex-end; background: var(--hi); color: var(--on-hi); }
@@ -433,6 +447,7 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
       <span class="headRight"><span id="sheetMood" class="pill Okay">Okay</span><button id="sheetClose" class="closeX" aria-label="Close needs">×</button></span>
     </div>
     <div id="sheetBody"></div>
+    <div id="healthRow"><span class="nlabel">Health</span><div class="nbar"><div id="healthFill" class="nfill"></div></div><span id="healthPct" class="npct">100%</span></div>
     <div id="stressRow"><span class="nlabel">Stress</span><div class="nbar"><div id="stressFill" class="nfill"></div></div><span id="stressPct" class="npct">0%</span></div>
     <div id="repRow" style="display:flex;align-items:center;gap:8px;padding:6px 0;border-top:0.5px solid var(--track);"><span class="nlabel">Name</span><div class="nbar"><div id="repFill" class="nfill"></div></div><span id="repPct" class="npct" style="width:auto;min-width:60px;">-</span></div>
     <div id="wellNote" class="sheetNote"></div>
@@ -468,12 +483,8 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
     <div id="friendsChat" hidden>
       <div class="skillHead"><span id="chatWithName" class="skillName"></span><button id="dmBack" class="mini">Back</button></div>
       <div id="dmBox"></div>
-      <div class="inrow"><input id="dmInput" placeholder="Message" maxlength="120" autocomplete="off"><button id="dmMoneyTog" class="mini" type="button" aria-label="Send money" title="Send money">💸</button><button id="dmPhoneBtn" class="mini" type="button" aria-label="Share my phone number" title="Share my phone number">📞</button><button id="dmSendBtn" class="mini hot">Send</button></div>
-      <div class="bankSec" id="moneySec" hidden>
-        <div class="skillName">Send money</div>
-        <div id="moneyLimit" class="billWho"></div>
-        <div class="inrow"><input id="moneyInput" type="number" inputmode="numeric" placeholder="Amount in ₦" min="100"><button id="moneyBtn" class="mini hot">Send</button></div>
-      </div>
+      <div id="moneyLimit" class="billWho" hidden></div>
+      <div class="inrow"><div class="dmField"><button id="dmMoneyTog" class="dmMoney" type="button" aria-label="Send money" title="Send money">💸</button><input id="dmInput" placeholder="Message" maxlength="120" autocomplete="off"></div><button id="dmPhoneBtn" class="mini" type="button" aria-label="Share my phone number" title="Share my phone number">📞</button><button id="dmSendBtn" class="mini hot">Send</button></div>
       <div class="inrow"><button id="dmRemoveBtn" class="mini">Remove friend</button><button id="dmBlockBtn" class="mini">Block</button></div>
     </div>
   </div>
@@ -661,6 +672,7 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
 
   <div id="skillsPanel" class="panel" hidden>
     <div class="sheetHead"><span>Skills</span><button id="skillsClose" class="closeX" aria-label="Close skills">×</button></div>
+    <div id="attrBox"></div>
     <div id="skillsBody"></div>
     <div class="fine">Study to level up. Higher levels unlock better jobs at the Jobs Center. Books are read at the Library, online courses need your Home with power and data, and practice happens at a place that fits the skill.</div>
   </div>
@@ -745,6 +757,7 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
   <button id="cityBtn" hidden>🌍 Tickets to other cities</button>
   <button id="trainBtn" hidden>🚆 Express train</button>
 
+  <div id="streetName" aria-live="polite"></div>
   <div id="trip" class="panel" hidden>
     <div id="tripText">Traveling…</div>
     <div class="tbar"><div id="tripFill"></div></div>
