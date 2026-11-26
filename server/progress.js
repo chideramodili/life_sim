@@ -3,6 +3,7 @@
 // Money moved through the account raises the bank's limits (see bank.js); the level raises them a little more.
 
 // ---------- Levels ----------
+import { parseCareer } from './career.js';
 export const MAX_LEVEL = 100;
 export const FLOW_XP = 5000;                                   // earned naira per XP
 export const xpAt = (lvl) => Math.round(120 * Math.pow(Math.max(0, lvl - 1), 1.7));   // total XP needed to reach a level
@@ -23,7 +24,6 @@ export const UNLOCKS = [
   [5, 'New clothing collection'], [10, 'Classic and Premium vehicles'], [15, 'Exclusive properties'],
   [20, 'Special character accessories'], [30, 'Luxury and supercar vehicles'],
 ];
-export const needClothes = (c) => (c.slot === 'acc' ? (c.tier >= 2 ? 20 : 1) : (c.tier >= 2 ? 5 : 1));
 export const needVehicle = (tier) => ({ Everyday: 1, Classic: 10, Premium: 10, Luxury: 30, Supercar: 30 })[tier] || 1;
 export const NEED_EXCLUSIVE_LOT = 15;
 
@@ -138,8 +138,8 @@ export const ACHIEVEMENTS = [
 ];
 
 // ---------- State ----------
-const STATS = ['shifts', 'earned', 'spent', 'buys', 'sent', 'chat', 'knocks', 'acts', 'trips', 'saved', 'deliv', 'delM', 'fares', 'taxiM', 'rateSum', 'rateN', 'chests', 'rallies', 'mgmt', 'loves', 'dates', 'wed', 'party', 'host', 'upg', 'races', 'raceWins', 'podiums', 'raceWon', 'leases', 'rents', 'recs', 'fish', 'goals', 'dances', 'houses'];
-export const defaultProg = () => ({ xp: 0, tok: 0, wins: 0, lv: 1, st: Object.fromEntries(STATS.map((k) => [k, 0])), pl: [], bd: [], ach: {}, dk: '', d: null, wk: '', w: null });
+const STATS = ['shifts', 'earned', 'spent', 'buys', 'sent', 'chat', 'knocks', 'acts', 'trips', 'saved', 'deliv', 'delM', 'fares', 'taxiM', 'rateSum', 'rateN', 'drateSum', 'drateN', 'chests', 'rallies', 'mgmt', 'loves', 'dates', 'wed', 'party', 'host', 'upg', 'races', 'raceWins', 'podiums', 'raceWon', 'leases', 'rents', 'recs', 'fish', 'goals', 'dances', 'houses'];
+export const defaultProg = () => ({ xp: 0, tok: 0, wins: 0, lv: 1, st: Object.fromEntries(STATS.map((k) => [k, 0])), pl: [], bd: [], ach: {}, dk: '', d: null, wk: '', w: null, cj: [], ce: {} });
 const num = (v, lo, hi, d) => (Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
 function parseSet(raw, scope) {
   if (!raw || typeof raw !== 'object') return null;
@@ -165,6 +165,7 @@ export function parseProg(raw) {
   d.wk = typeof raw.wk === 'string' ? raw.wk.slice(0, 10) : '';
   d.d = parseSet(raw.d, 'd');
   d.w = parseSet(raw.w, 'w');
+  parseCareer(raw, d);
   return d;
 }
 export const levelNow = (prog) => levelOf(prog.xp);
@@ -283,6 +284,7 @@ export function record(prog, ev, n, now, seedName, key) {
     else if (ev === 'taxim') st.taxiM += n;
     else if (ev === 'rate') { st.rateSum += n; st.rateN += 1; }
     else if (ev === 'delmoney') st.delM += n;
+    else if (ev === 'drate') { st.drateSum += n; st.drateN += 1; }
     if (ev === 'place' && key && !prog.pl.includes(key)) prog.pl.push(key);
     for (const set of [prog.d, prog.w]) {
       for (const id of set.ids) {

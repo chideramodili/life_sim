@@ -32,8 +32,9 @@ export function initRace(socket, getStreet) {
   const beacon = () => {
     const sv = getStreet();
     if (!sv) return;
-    const t = d && d.mine && d.mine.target;
-    if (t) { sv.setBeacon(t, '#ff4d4d'); sv.beaconOwner = 'race'; }
+    const run = d && d.trials && d.trials.run;
+    const t = (d && d.mine && d.mine.target) || (run && run.target);
+    if (t) { sv.setBeacon(t, run && !(d.mine && d.mine.target) ? '#35d0ff' : '#ff4d4d'); sv.beaconOwner = 'race'; }
     else if (sv.beaconOwner === 'race') { sv.setBeacon(null); sv.beaconOwner = null; }
   };
   const field = (parent, label, input) => { parent.append(el('span', 'rcLab', label), input); return input; };
@@ -41,7 +42,13 @@ export function initRace(socket, getStreet) {
   const sel = (opts, cur, fn) => { const s = el('select', 'rcIn'); for (const [v, l] of opts) { const o = el('option', '', l); o.value = v; if (String(v) === String(cur)) o.selected = true; s.append(o); } s.addEventListener('change', () => fn(s.value)); return s; };
 
   const paintPill = () => {
-    const m = d && d.mine;
+    const m = d && d.mine, run = d && d.trials && d.trials.run;
+    if (!m && run) {
+      pill.hidden = false;
+      const ago = Date.now() - at;
+      pill.textContent = run.state === 'countdown' ? `⏱ ${run.name}: starts in ${Math.max(0, run.goIn - Math.floor(ago / 1000))}` : `⏱ ${run.name} · checkpoint ${run.progress.done}/${run.progress.total} · ${clock(run.elapsedMs + ago)}`;
+      return;
+    }
     if (!m || m.state === 'open') { pill.hidden = true; return; }
     pill.hidden = false;
     const ago = Date.now() - at;
@@ -92,6 +99,26 @@ export function initRace(socket, getStreet) {
       body.append(r);
     }
     if (m) return;
+    const tr = d.trials;
+    if (tr && tr.courses.length) {
+      const box = el('div', 'rcRow');
+      box.append(el('div', 'rcTop', '⏱ Time trials'), el('div', 'rcSub', 'Race the clock alone. Drive to a start line (a blue pillar shows when you start). Your best time is kept. You win a cash prize the first time you reach each medal on a course.'));
+      if (tr.run) {
+        box.append(el('div', 'rcTop', `${tr.run.name}: ${tr.run.state === 'countdown' ? 'get ready' : `checkpoint ${tr.run.progress.done} / ${tr.run.progress.total}`}`));
+        const cb = el('button', 'rcGo alt', 'Cancel the run'); cb.style.marginTop = '6px'; cb.style.width = '100%'; cb.addEventListener('click', () => socket.emit('trialCancel')); box.append(cb);
+      }
+      for (const c of tr.courses) {
+        const row = el('div', 'rcSub');
+        row.style.marginTop = '8px';
+        const secs = (ms) => `${(ms / 1000).toFixed(0)}s`;
+        row.append(el('div', 'rcTop', `${c.name} · ${c.km} km`), el('div', '', `🥇 ${secs(c.pars.gold)} · 🥈 ${secs(c.pars.silver)} · 🥉 ${secs(c.pars.bronze)}`),
+          el('div', '', c.best ? `Your best: ${clock(c.best)}${c.medal ? ` · ${['', '🥉', '🥈', '🥇'][c.medal]}` : ''}` : 'Not run yet'), el('div', '', c.dist >= 0 ? `${c.dist} m from the start line` : 'Not on the street'));
+        const go = el('button', 'rcGo', 'Start this course'); go.style.marginTop = '4px'; go.style.width = '100%'; go.disabled = Boolean(tr.run) || c.dist < 0;
+        go.addEventListener('click', () => socket.emit('trialStart', { id: c.id }));
+        row.append(go); box.append(row);
+      }
+      body.append(box);
+    }
     const cg = el('button', 'rcGo', showCreate ? 'Hide the form' : '➕ Create a race'); cg.addEventListener('click', () => { showCreate = !showCreate; formErr = ''; repaint(true); }); body.append(cg);
     if (showCreate) {
       const f = el('div', 'rcRow'), c = d.cfg;

@@ -319,10 +319,9 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
     .dm.theirs { align-self: flex-start; background: var(--bg2); }
     .dm.money { outline: 2px solid #3ddc97; }
     #friendsBadge { margin-left: 6px; background: #ff4d4d; color: #fff; border-radius: 10px; padding: 0 6px; font-size: 12px; }
-    #wardrobeBtn[hidden] { display: none; }
-    #boutiquePanel, #wardrobePanel { bottom: 70px; right: 12px; width: min(360px, calc(100vw - 24px)); box-sizing: border-box; z-index: 7; max-height: 72vh; overflow-y: auto; }
+    #boutiquePanel { bottom: 70px; right: 12px; width: min(360px, calc(100vw - 24px)); box-sizing: border-box; z-index: 7; max-height: 72vh; overflow-y: auto; }
     #boutiquePanel .mini:disabled { opacity: 0.55; cursor: default; }
-    #boutiqueBtn, #wardrobeBtn { width: 100%; height: 40px; border: 0; border-radius: 10px; font-weight: 600; background: var(--hi); color: var(--on-hi); margin-bottom: 8px; }
+    #boutiqueBtn { width: 100%; height: 40px; border: 0; border-radius: 10px; font-weight: 600; background: var(--hi); color: var(--on-hi); margin-bottom: 8px; }
     #fpvBtn { position: fixed; right: 12px; top: 64px; z-index: 6; padding: 8px 12px; border: 0; border-radius: 18px; background: rgba(0,0,0,0.55); color: #fff; font: inherit; font-size: 13px; }
     #installBtn { position: fixed; left: 12px; bottom: 12px; z-index: 30; padding: 10px 14px; border: 0; border-radius: 20px; background: var(--hi); color: var(--on-hi); font: inherit; font-weight: 700; font-size: 14px; box-shadow: 0 2px 10px rgba(0,0,0,0.35); }
     #bedBtn { position: fixed; right: 12px; top: 148px; z-index: 6; padding: 8px 12px; border: 0; border-radius: 18px; background: rgba(0,0,0,0.55); color: #fff; font: inherit; font-size: 13px; }
@@ -372,7 +371,7 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
       #hud.compact .extra { display: none; }
       #chip { top: auto; bottom: 70px; }
       /* Panels become solid sheets above the info panel, never see-through on top of it. */
-      #map, #trainPanel, #finesPanel, #cityPanel, #bizPanel, #interviewPanel, #gamePanel, #billsPanel, #lookPanel, #skillsPanel, #jobsPanel, #peoplePanel, #carsPanel, #phonePanel, #bankPanel, #storePanel, #decoPanel, #boutiquePanel, #wardrobePanel, #friendsPanel, #sheet, #journal, #chatPanel { background: var(--bg); z-index: 8; left: 12px; right: 12px; width: auto; transform: none; top: auto; bottom: 70px; max-height: 68vh; overflow-y: auto; }
+      #map, #trainPanel, #finesPanel, #cityPanel, #bizPanel, #interviewPanel, #gamePanel, #billsPanel, #lookPanel, #skillsPanel, #jobsPanel, #peoplePanel, #carsPanel, #phonePanel, #bankPanel, #storePanel, #decoPanel, #boutiquePanel, #friendsPanel, #sheet, #journal, #chatPanel { background: var(--bg); z-index: 8; left: 12px; right: 12px; width: auto; transform: none; top: auto; bottom: 70px; max-height: 68vh; overflow-y: auto; }
     }
   </style>
 </head>
@@ -410,8 +409,7 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
     <button id="bankBtn" hidden>Open the Bank</button>
     <button id="storeBtn" hidden>Furniture store</button>
     <button id="decoBtn" hidden>Decorate my home</button>
-    <button id="boutiqueBtn" hidden>Boutique: clothes and perfume</button>
-    <button id="wardrobeBtn" hidden>Wardrobe</button>
+    <button id="boutiqueBtn" hidden>Boutique: try on and buy looks</button>
     <button id="medBtn" hidden>Buy medicine ₦3,000</button>
     <div id="mailBox" class="extra" style="margin-bottom:8px;">
       <div style="font-size:calc(11px * var(--fs));color:var(--muted);margin-bottom:4px;">Email for password reset: <b id="mailNow">none yet</b></div>
@@ -492,20 +490,8 @@ body.seated #joy, body.seated #fpvBtn, body.seated #doorBtn { display: none !imp
   <div id="boutiquePanel" class="panel" hidden>
     <div class="sheetHead"><span>Boutique</span><button id="boutiqueClose" class="closeX" aria-label="Close boutique">×</button></div>
     <div id="boutiqueHere" class="modeWhy no" hidden>The Boutique is closed to you right now. Go there on the Map while it is open (10:00 to 20:00).</div>
-    <div id="boutiqueCount" class="billWho"></div>
+    <div id="boutiqueFitBox" class="fitBox"></div>
     <div id="boutiqueBody"></div>
-    <div class="bankSec"><div class="skillName">Yours</div><div id="boutiqueMine"></div></div>
-    <div class="fine">Clothes are mostly for looks. Only very expensive Designer and Couture pieces give a tiny charm bonus. A good perfume and outfit can earn compliments. The Boutique buys things back at half price.</div>
-  </div>
-
-  <div id="wardrobePanel" class="panel" hidden>
-    <div class="sheetHead"><span>Wardrobe</span><button id="wardClose" class="closeX" aria-label="Close wardrobe">×</button></div>
-    <div id="wardFit" class="skillName"></div>
-    <button id="wardShop" class="mini hot billPay" hidden>Shop for clothes and perfume (Boutique, via the Map)</button>
-    <div id="wardScent" class="billWho"></div>
-    <div id="wardList"></div>
-    <div class="bankSec"><div class="skillName">Perfume</div><div id="wardBottles"></div></div>
-    <div class="fine">Tap a piece to wear it. Tap it again to take it off. Other players can see what you wear.</div>
   </div>
 
   <div id="lookPanel" class="panel" hidden>

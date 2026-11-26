@@ -20,6 +20,7 @@ export function initStaff(socket) {
     + '.stCard { display: flex; gap: 12px; align-items: flex-start; padding: 10px; margin: 8px 0; border-radius: 12px; background: var(--bg2); border: 0.5px solid var(--line); }'
     + '.stIcon { font-size: 28px; line-height: 1; } .stMain { flex: 1; min-width: 0; } .stName { font-weight: 700; } .stText { font-size: 13px; opacity: .85; margin: 3px 0; }'
     + '.stMeta { font-size: 12px; opacity: .8; } .stBtn { margin-top: 8px; width: 100%; height: 38px; border: 0; border-radius: 10px; font-weight: 700; background: var(--hi); color: var(--on-hi); }'
+    + '.stLooks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; } .stLook { border: 0; border-radius: 10px; padding: 6px 10px; background: var(--bg); color: inherit; font-size: 12px; border: 0.5px solid var(--line); } .stLook.on { background: var(--hi); color: var(--on-hi); font-weight: 700; }'
     + '.stBtn.fire { background: rgba(200,60,60,.85); color: #fff; } .stBtn:disabled { opacity: .45; } .stLock { font-size: 12px; color: #e8a14a; margin-top: 4px; }';
   document.head.append(st);
 
@@ -35,6 +36,11 @@ export function initStaff(socket) {
       const b = el('button', `stBtn${s.hired ? ' fire' : ''}`, s.hired ? 'Let go' : 'Hire');
       b.disabled = !s.hired && Boolean(s.locked);
       b.addEventListener('click', () => socket.emit(s.hired ? 'staffFire' : 'staffHire', s.id));
+      if (s.hired && s.looks) {
+        const row = el('div', 'stLooks'); row.append(el('div', 'stMeta', 'Look:'));
+        for (const l of s.looks) { const lb = el('button', `stLook${s.look === l.id ? ' on' : ''}`, l.label); lb.title = l.text; lb.addEventListener('click', () => socket.emit('staffLook', l.id)); row.append(lb); }
+        main.append(row);
+      }
       main.append(b);
       card.append(el('div', 'stIcon', s.icon), main);
       body.append(card);

@@ -28,6 +28,23 @@ export function stepSpeed(d, input, dt) {
   d.ry = ((d.ry + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
 }
 
+// Top speed of this driver's vehicle, upgrades included.
+export function topSpeed(d) { const k0 = VEH[d.kind], u = d.up || {}; return k0.max * (d.mul || 1) * (1 + 0.04 * (u.engine || 0)); }
+// What a crash does. Hit speed is judged against the vehicle's own top speed, so a fast car can scrape and bump a lot.
+// Returns 'scrape' (nothing), 'bump' (rattled), 'hard' (hurt, keep driving) or 'serious' (ambulance). Serious needs a hit near top speed, and is then only a chance.
+export const CRASH = { scrape: 0.45, bump: 0.7, hard: 0.85 };
+export function crashOutcome(hit, d, health = 100, rand = Math.random) {
+  if (process.env.CRASH_OLD === '1') return hit >= 14 ? 'serious' : hit > 5 ? 'bump' : 'scrape';
+  const r = hit / Math.max(1, topSpeed(d)), u = d.up || {};
+  if (r < CRASH.scrape) return 'scrape';
+  if (r < CRASH.bump) return 'bump';
+  if (r < CRASH.hard) return 'hard';
+  let chance = Math.min(0.85, 0.35 + (r - CRASH.hard) * 3);
+  chance *= 1 - 0.08 * (u.brakes || 0) - 0.05 * (u.tires || 0);
+  if (health < 35) chance += 0.15;
+  return rand() < chance ? 'serious' : 'hard';
+}
+
 // Move, and bounce off anything solid. blocked(x, z) says if a point is inside something.
 // Returns the speed you hit at (0 if you hit nothing).
 export function moveDrive(d, dt, blocked) {

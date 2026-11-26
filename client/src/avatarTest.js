@@ -26,7 +26,23 @@ const sun = new THREE.DirectionalLight('#ffffff', 2.2); sun.position.set(2, 4, 3
 const floor = new THREE.Mesh(new THREE.CircleGeometry(1.2, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#4a3a5e', roughness: 1 })); scene.add(floor);
 function resize() { const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
 window.addEventListener('resize', resize);
-function frame(h = 1.75) { controls.target.set(0, h * 0.52, 0); camera.position.set(0, h * 0.62, h * 2.1); controls.update(); }
+// Where the camera looks: the whole body, or close on the part being shown (the Boutique's fitting window and the catalogue pictures).
+const FOCUS = { full: { y: 0.52, cy: 0.62, d: 2.1, s: 1 }, head: { y: 0.915, cy: 0.93, d: 0.85, s: 1 }, upper: { y: 0.72, cy: 0.74, d: 1.05, s: 1 }, lower: { y: 0.4, cy: 0.42, d: 1.2, s: 1 }, feet: { y: 0.08, cy: 0.14, d: 0.85, s: 1 }, back: { y: 0.72, cy: 0.74, d: 1.05, s: -1 } };
+let focus = FOCUS.full;
+function frame(h = 1.75) { controls.target.set(0, h * focus.y, 0); camera.position.set(0, h * focus.cy, h * focus.d * focus.s); controls.update(); }
+const focusFor = (k, id) => (k === 'hair' || k === 'facialHair' || k === 'hat' || k === 'earrings' ? 'head' : k === 'top' || k === 'jacket' ? 'upper' : k === 'bottom' ? 'lower' : k === 'shoes' ? 'feet'
+  : k === 'accessories' ? (/gele|sunglasses|aviators/.test(id) ? 'head' : /necklace|chain|beads|pearl|watch/.test(id) ? 'upper' : 'full')
+  : k === 'tattoos' ? (id === 'face_marks' ? 'head' : id === 'back' ? 'back' : 'upper') : 'full');
+// The settings with one item tried on. Used by the fitting window; nothing is saved.
+function withItem(base, k, id) {
+  const p = { ...base, accessories: [...(base.accessories || [])], tattoos: [...(base.tattoos || [])] };
+  if (k === 'accessories' || k === 'tattoos') { if (!p[k].includes(id)) p[k].push(id); }
+  else {
+    p[k] = id;
+    if (k === 'outfit') { p.top = 'none'; p.bottom = 'none'; } else if (k === 'top' || k === 'bottom') p.outfit = 'none';
+  }
+  return p;
+}
 
 // ----- state
 let params = { ...START, modifiers: {}, accessories: [], tattoos: [] };
@@ -203,10 +219,27 @@ if (q.get('game') && window.parent !== window) {
   say({ type: 'ara-ready' });
 }
 
+// ----- fitting window (Boutique): only the character, no editor. The Boutique says what to try on; nothing is saved from here.
+if (q.get('fit') && window.parent !== window) {
+  document.body.classList.add('fit');
+  controls.autoRotate = true; controls.autoRotateSpeed = 2.5;
+  let base = null;
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !e.data) return;
+    if (e.data.type === 'ara-init') { base = { ...START, modifiers: {}, accessories: [], tattoos: [], ...(e.data.params || {}) }; params = base; focus = FOCUS.full; rebuildSoon(); }
+    else if (e.data.type === 'ara-try' && base) {
+      const { k, id } = e.data;
+      if (typeof k === 'string' && typeof id === 'string') { params = withItem(base, k, id); focus = FOCUS[focusFor(k, id)]; } else { params = base; focus = FOCUS.full; }
+      rebuildSoon();
+    }
+  });
+  window.parent.postMessage({ type: 'ara-ready' }, location.origin);
+}
+
 // ----- run
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => { const d = Math.min(clock.getDelta(), 0.1); if (mixer) mixer.update(d); if (ch) ch.update(d); controls.update(); renderer.render(scene, camera); });
 resize(); frame(); paintTabs();
 loadSliders().then(() => { paintTab(); });
 paintTab(); build();
-window.__avatarTest = { set: (o) => { params = { ...params, ...o }; rebuildSoon(); }, play, get params() { return params; }, get ch() { return ch; } };
+window.__avatarTest = { focusFor, FOCUS, withItem, setFocus: (n) => { focus = FOCUS[n]; if (ch) frame(ch.height); }, set: (o) => { params = { ...params, ...o }; rebuildSoon(); }, play, get params() { return params; }, get ch() { return ch; } };

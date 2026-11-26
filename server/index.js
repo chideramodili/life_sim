@@ -18,7 +18,7 @@ import { cleanText, allow } from './moderation.js';
 import { createTraffic } from './traffic.js';
 import { trafficLevel } from './world.js';
 import { phaseAt, stateOf, junctionAt, axisOfHeading } from './signals.js';
-import { VEH, newDrive, stepSpeed, moveDrive, POLICE, newChase, chaseTick, lineOfSight } from './driving.js';
+import { VEH, topSpeed, crashOutcome, newDrive, stepSpeed, moveDrive, POLICE, newChase, chaseTick, lineOfSight } from './driving.js';
 import { SPEED_LIMIT, PATROL_SEE, CHECK_REACH, CHECK_CHANCE, CHECK_COOLDOWN_MS, checkpointsOf, OFFENCES, STEAL, ARREST_JAIL_SEC, PATROL_EVERY_MS, PATROL_CHANCE, cleanFines, newFine, fineView, totalDue, overdueTotal, payFine, payOldestFirst, stealOutcome, wantedByPolice } from './police.js';
 import { getCity, CITY, DOOR_REACH, routeBetween, pointOnRoute } from './city.js';
 import { planFor, stepWork } from './workstyle.js';
@@ -52,7 +52,7 @@ import {
   peopleIn, present, topicVisible, pickTip, overheard,
   REP, repTier, clampRep, payBonus, relBonus,
 } from './social.js';
-import { STAFF, parseStaff, staffInfo, hire as hireStaff, fire as fireStaff, payWages, HOME_SLOWDOWN, DRIVER_ENERGY } from './staff.js';
+import { STAFF, parseStaff, staffInfo, hire as hireStaff, fire as fireStaff, payWages, HOME_SLOWDOWN, DRIVER_ENERGY, lookOk } from './staff.js';
 import {
   LOAN, CREDIT, parseBank, bankInfo, tickBank, openAccount, deposit, withdraw, takeLoan, payInstallment, payoffLoan, payDebt,
   garnish, addScore, addFlow,
@@ -67,13 +67,16 @@ import { UPGRADES, UP_IDS, UP_MAX, upgradeCost, upOf, upTotal, GARAGE_COST, GARA
 import { pickPeers, okSignal, CALL_RING_SECONDS } from './voice.js';
 import { buildBoards } from './boards.js';
 import { SPECIALS, SPECIAL_IDS, SPECIAL_SECONDS, CHEST_COUNT, CHEST_REACH, CHECKPOINTS, CP_REACH, CHEST_PAY, RALLY_PAY, RALLY_PRIZES, spreadPoints, SHOP, SHOP_ITEM } from './special.js';
-import { makeRequest, baseFare, stars as taxiStars, tipFor, taxiLevel, taxiNext, TAXI_REACH, REQUEST_SECONDS } from './taxi.js';
+import { FARE_KINDS, makeRequest, baseFare, stars as taxiStars, tipFor, taxiLevel, taxiNext, TAXI_REACH, REQUEST_SECONDS } from './taxi.js';
+import * as CR from './crime.js';
+import * as PVP from './pvp.js';
+import * as INV from './investigate.js';
+import { tierOf, careerView, recordJob, payBonus as careerBonus, roundPay, stars as jobStars, TIERS } from './career.js';
 import { makeOffers, finalPay, courierLevel, NEXT_AT, REACH, KINDS as DELIV_KINDS } from './delivery.js';
-import { record as progRecord, checkAch, progView, claim as progClaim, grandfather, levelNow, needClothes, needVehicle, NEED_EXCLUSIVE_LOT } from './progress.js';
-import {
-  CLOTHES, parseWardrobe, wardrobeInfo, fashionCatalog, publicLook, charmBonus, compliment, COMPLIMENT_COOLDOWN_MS, outfitOf, scentOf,
-  buyClothes, sellClothes, wear, takeOff, buyPerfume, sellPerfume, spritz, tickScent,
-} from './fashion.js';
+import { record as progRecord, checkAch, progView, claim as progClaim, grandfather, levelNow, needVehicle, NEED_EXCLUSIVE_LOT, dayKey as progDay } from './progress.js';
+import { legacyRefund } from './legacyFashion.js';
+import { lockOf, vehicleReq } from './unlocks.js';
+import { COURSES, COURSE_BY_ID, MEDALS, TRIAL_XP, courseRoute, routeLength, parsOf, timeLimitMs, medalFor, rewardFor, parseTrials } from './trial.js';
 import { SELL_BACK, workSetup, centerOf, faceAngle, placedOf, LUXURY, homeSolids, parseHome, homeInfo, effectsOf, buyItem, recolorItem, sellItem, placeItem, putAway, paint, setLights } from './home.js';
 
 // ---------- Settings ----------
@@ -441,6 +444,8 @@ const addColumn = (name, ddl) => {
 for (const n of ['energy', 'fun', 'social', 'clean', 'toilet']) addColumn(n, 'INTEGER NOT NULL DEFAULT 70');
 addColumn('garage', "TEXT NOT NULL DEFAULT ''");   // private garage + parked vehicles (JSON)
 addColumn('look2', 'TEXT');
+addColumn('trials', "TEXT NOT NULL DEFAULT ''");
+addColumn('crime', "TEXT NOT NULL DEFAULT ''");   // crime record and live evidence (JSON, see crime.js)   // solo time-trial bests and medals (JSON)
 addColumn('ara_own', "TEXT NOT NULL DEFAULT ''");   // premium 3D character items the player has bought (JSON list of "category:id")
 addColumn('ara', 'TEXT');               // optional 3D character settings (JSON), null = the classic character
 addColumn('ara_v', 'INTEGER NOT NULL DEFAULT 0');             // new-generation character (JSON), null until the player has chosen one
@@ -561,6 +566,8 @@ const q = {
   receivedSince: db.prepare('SELECT COALESCE(SUM(amount), 0) AS s FROM transfers WHERE to_id = ? AND at > ?'),
   setBank: db.prepare('UPDATE users SET bank = ? WHERE id = ?'),
   setAraOwn: db.prepare('UPDATE users SET ara_own = ? WHERE id = ?'),
+  setTrials: db.prepare('UPDATE users SET trials = ? WHERE id = ?'),
+  setCrime: db.prepare('UPDATE users SET crime = ? WHERE id = ?'),
   sentSince: db.prepare('SELECT COALESCE(SUM(amount), 0) AS s FROM transfers WHERE from_id = ? AND at > ?'),
   insertTransfer: db.prepare('INSERT INTO transfers (from_id, to_id, amount, at) VALUES (?, ?, ?, ?)'),
   creditCash: db.prepare('UPDATE users SET cash = cash + ? WHERE id = ?'),
@@ -1062,9 +1069,9 @@ function snapshot(key) {
   return [...players.values()]
     .filter((p) => spaceOf(p) === key)
     .map((p) => {
-      const look = publicLook(p.wardrobe);
-      const o = look ? { id: p.id, name: p.name, x: p.x, z: p.z, color: p.color, look } : { id: p.id, name: p.name, x: p.x, z: p.z, color: p.color };
-      if (p.riding) { o.ride = p.riding; o.ry = p.ry || 0; if (p.drive) { const vm = VEHICLES[activeVehicle(p, p.drive.kind)]; if (vm && vm.model) o.rm = vm.model; } }
+      const o = { id: p.id, name: p.name, x: p.x, z: p.z, color: p.color };
+      if (p.riding) { o.ride = p.riding; o.ry = p.ry || 0; if (p.drive) { const vm = VEHICLES[activeVehicle(p, p.drive.kind)]; if (vm && vm.model) o.rm = vm.model; }
+        else if (p.trip && p.trip.ride && p.trip.ride.drv && p.staff.driver) { const vm = VEHICLES[activeVehicle(p, 'car')]; if (vm && vm.model) { o.rm = vm.model; o.dv = p.staff.driver.look || 'chauffeur'; } } }
       if (p.shift) { o.work = p.shift.plan ? p.shift.plan.style : 1; if (p.shift.plan && p.shift.at) o.wf = Math.round(p.face * 100) / 100; }
       if (p.sit) { o.sit = 1; if (p.sitF != null) o.sf = p.sitF; }
       else if (p.anim && p.anim.k === 10 && p.sitF != null) o.sf = p.sitF;
@@ -1164,7 +1171,7 @@ function dialogFor(p, npcId, line) {
   return { id: npcId, name: npc.name, role: npc.role, rel: Math.round(relOf(p.net, npcId)), relLabel: relLabel(relOf(p.net, npcId)), line, topics };
 }
 function addRel(p, npcId, n) {
-  n = n > 0 ? Math.max(1, n + relBonus(p.rep) + charmBonus(p.wardrobe)) : n; // a good name (and a very expensive outfit or scent) makes friends faster, a shady one slower
+  n = n > 0 ? Math.max(1, n + relBonus(p.rep)) : n; // a good name makes friends faster, a shady one slower
   const before = relLabel(relOf(p.net, npcId));
   p.net.rel[npcId] = Math.min(REL_MAX, relOf(p.net, npcId) + n);
   const after = relLabel(relOf(p.net, npcId));
@@ -1342,7 +1349,13 @@ setInterval(() => {
     if (Math.random() < ROB.chance(hood.score, gameHourNow(), defenceRating(p.attrs, ctx.level))) robberyStart(p);
   }
 }, Number(process.env.ROBBERY_TICK_MS) || ROB.CFG.tickMs).unref();
-const sendAraShop = (p) => p.socket.emit('araShop', { items: PREMIUM_ITEMS.map((x) => ({ key: x.key, label: x.label, group: x.group, price: x.price })), owned: [...p.araOwn], vip: p.vip > 0 });
+const atBoutique = (p) => p.room === 'boutique' && venueOpen('boutique');
+function sendAraShop(p, force = true) {
+  const here = atBoutique(p);
+  if (!force && here === p.araHere) return;
+  p.araHere = here;
+  p.socket.emit('araShop', { here, items: PREMIUM_ITEMS.map((x) => ({ key: x.key, label: x.label, group: x.group, price: x.price, k: x.k, id: x.id, lock: lockOf(x.req, p.bank.prog) })), owned: [...p.araOwn], vip: p.vip > 0 });
+}
 const sendAttrs = (p) => p.socket.emit('attrs', attrsInfo(p.attrs, levelNow(p.bank.prog)));
 const sendSkills = (p) => p.socket.emit('skills', skillsInfo(p));
 function phonesInfo(p) {
@@ -1417,7 +1430,7 @@ const activeVehicle = (p, kind) => { for (let k = p.vehicles.length - 1; k >= 0;
 function vehiclesInfo(p) {
   return {
     here: p.room === 'garage' && venueOpen('garage'),
-    list: VEHICLE_IDS.map((id) => ({ id, label: VEHICLES[id].label, cost: VEHICLES[id].cost, text: VEHICLES[id].text, tier: VEHICLES[id].tier, kind: VEHICLES[id].kind, model: VEHICLES[id].model || null, owned: p.vehicles.includes(id), using: activeVehicle(p, VEHICLES[id].kind) === id })),
+    list: VEHICLE_IDS.map((id) => ({ id, label: VEHICLES[id].label, cost: VEHICLES[id].cost, text: VEHICLES[id].text, tier: VEHICLES[id].tier, kind: VEHICLES[id].kind, model: VEHICLES[id].model || null, owned: p.vehicles.includes(id), using: activeVehicle(p, VEHICLES[id].kind) === id, lock: lockOf(vehicleReq(needVehicle(VEHICLES[id].tier)), p.bank.prog) })),
   };
 }
 const sendVehicles = (p) => p.socket.emit('vehicles', vehiclesInfo(p));
@@ -1445,6 +1458,15 @@ const needLevel = (p, lvl, what) => {
   notice(p, `${what} unlocks at level ${lvl}. You are level ${levelNow(p.bank.prog)}. Check the Activities app.`);
   return true;
 };
+// ---------- Shared Transport & Delivery career (rules in career.js; Taxi and Delivery are separate apps on one driver profile) ----------
+const carTierOf = (p) => { const id = activeVehicle(p, 'car'); return id ? VEHICLES[id].tier : ''; };
+const careerOf = (p) => careerView(p.bank.prog, carTierOf(p));
+const tierNow = (p) => tierOf(p.bank.prog.st);
+function careerDone(p, a, k, pay, s, before) {
+  recordJob(p.bank.prog, { a, k, pay, s }, progDay(Date.now()), Date.now());
+  const after = tierNow(p);
+  if (after > before) notice(p, `Career tier ${TIERS[after].name}! Advanced jobs are open and every job pays ${after * 2}% more.`);
+}
 // ---------- Delivery Driver career (rules in delivery.js; the job lives in p.deliv until it is done) ----------
 const DELIV_KIND = Object.fromEntries(DELIV_KINDS.map((k) => [k.id, k]));
 const pointName = (p, pt) => (pt.venue ? placeName(ctxOf(p).id, pt.venue, ROOMS[pt.venue].name) : `House ${pt.plot + 1}`);
@@ -1452,6 +1474,7 @@ const delivView = (p) => {
   const st = p.bank.prog.st, lvl = courierLevel(st.deliv);
   const now = Date.now(), j = p.deliv;
   return {
+    career: careerOf(p), locked: DELIV_KINDS.filter((k) => (k.tier || 0) > tierNow(p)).map((k) => ({ id: k.id, title: k.title, icon: k.icon, need: TIERS[k.tier].name })),
     here: p.room === 'depot' && venueOpen('depot'), level: lvl, deliveries: st.deliv, next: NEXT_AT(st.deliv), earned: Math.floor(st.delM), hasRide: Boolean(activeVehicle(p, 'car') || activeVehicle(p, 'bike')),
     offers: (p.dOffers || []).map((o, i) => ({ i, kind: o.kind, title: DELIV_KIND[o.kind].title, icon: DELIV_KIND[o.kind].icon, text: DELIV_KIND[o.kind].text, pick: pointName(p, o.pick), drop: pointName(p, o.drop), route: o.route, limit: o.limit, pay: o.pay })),
     job: j ? { kind: j.kind, title: DELIV_KIND[j.kind].title, icon: DELIV_KIND[j.kind].icon, stage: j.stage, pay: j.pay, secondsLeft: Math.max(0, Math.ceil((j.endsAt - now) / 1000)), pick: { ...j.pick, name: pointName(p, j.pick) }, drop: { ...j.drop, name: pointName(p, j.drop) } } : null,
@@ -1480,12 +1503,13 @@ setInterval(() => {
       notice(p, `Package collected! Now drive to ${pointName(p, j.drop)}.`);
       sendDeliv(p);
     } else {
-      const before = courierLevel(p.bank.prog.st.deliv);
-      const pay = finalPay(j, now);
+      const before = courierLevel(p.bank.prog.st.deliv), tBefore = tierNow(p);
+      const pay = finalPay(j, now), dstars = jobStars(j.endsAt - now, (j.limit + 15) * 1000);
       p.deliv = null;
       p.cash += pay;
       addFlow(p.bank, pay);
-      progGain(p, 'delivery'); progGain(p, 'delmoney', pay); progGain(p, 'earn', pay);
+      progGain(p, 'delivery'); progGain(p, 'delmoney', pay); progGain(p, 'earn', pay); progGain(p, 'drate', dstars);
+      careerDone(p, 'delivery', j.kind, pay, dstars, tBefore);
       notice(p, `Delivered! You earned ₦${pay.toLocaleString('en-NG')}.`);
       const after = courierLevel(p.bank.prog.st.deliv);
       if (after > before) notice(p, `Courier level ${after}! Deliveries now pay ${Math.round((after - 1) * 5)}% more.`);
@@ -1497,13 +1521,14 @@ setInterval(() => {
 
 // ---------- Taxi Driver career (rules in taxi.js; p.taxi = { on, req, job }) ----------
 const taxiState = (p) => (p.taxi || (p.taxi = { on: false, req: null, job: null, nextAt: 0 }));
+const fareOf = (p, rq) => roundPay(baseFare(rq, taxiLevel(p.bank.prog.st.fares)) * careerBonus(tierNow(p)));
 const taxiView = (p) => {
   const t = taxiState(p), st = p.bank.prog.st, lvl = taxiLevel(st.fares), now = Date.now();
   const rq = t.req, j = t.job;
   return {
-    on: t.on, level: lvl, fares: st.fares, next: taxiNext(st.fares), earned: Math.floor(st.taxiM), rating: st.rateN ? Math.round((st.rateSum / st.rateN) * 10) / 10 : 0,
+    on: t.on, level: lvl, fares: st.fares, next: taxiNext(st.fares), earned: Math.floor(st.taxiM), career: careerOf(p), kinds: FARE_KINDS.map((k) => ({ id: k.id, title: k.title, need: TIERS[k.tier].name, open: k.tier <= tierNow(p) && (!k.vip || ['Classic', 'Premium', 'Luxury', 'Supercar'].includes(carTierOf(p))), vip: Boolean(k.vip) })), rating: st.rateN ? Math.round((st.rateSum / st.rateN) * 10) / 10 : 0,
     hasCar: Boolean(activeVehicle(p, 'car')),
-    request: rq ? { name: rq.name, pick: pointName(p, rq.pick), drop: pointName(p, rq.drop), ride: rq.ride, fare: baseFare(rq, lvl), secondsLeft: Math.max(0, Math.ceil((rq.expires - now) / 1000)) } : null,
+    request: rq ? { name: rq.name, pick: pointName(p, rq.pick), drop: pointName(p, rq.drop), ride: rq.ride, kind: rq.kind, fare: fareOf(p, rq), secondsLeft: Math.max(0, Math.ceil((rq.expires - now) / 1000)) } : null,
     job: j ? { name: j.name, stage: j.stage, fare: j.fare, secondsLeft: Math.max(0, Math.ceil((j.endsAt - now) / 1000)), pick: { ...j.pick, name: pointName(p, j.pick) }, drop: { ...j.drop, name: pointName(p, j.drop) } } : null,
   };
 };
@@ -1525,7 +1550,7 @@ setInterval(() => {
     if (!j) {
       if (t.req && now > t.req.expires) { t.req = null; t.nextAt = now + 5000; sendTaxi(p); }
       if (!t.req && car && p.room === 'street' && !p.deliv && now >= t.nextAt) {
-        const r = makeRequest(ctxOf(p).layout, { x: p.x, z: p.z }, Math.random);
+        const r = makeRequest(ctxOf(p).layout, { x: p.x, z: p.z }, Math.random, tierNow(p), carTierOf(p));
         t.nextAt = now + 8000 + Math.random() * 7000;
         if (r) { t.req = { ...r, expires: now + REQUEST_SECONDS * 1000 }; notice(p, 'New taxi request!'); sendTaxi(p); }
       }
@@ -1541,11 +1566,12 @@ setInterval(() => {
       notice(p, `${j.name} is in. Take them to ${pointName(p, j.drop)}.`);
       sendTaxi(p);
     } else {
-      const before = taxiLevel(p.bank.prog.st.fares);
+      const before = taxiLevel(p.bank.prog.st.fares), tBefore = tierNow(p);
       const st = taxiStars(j.endsAt - now, j.total), tip = tipFor(j.fare, st), pay = j.fare + tip;
       t.job = null; t.nextAt = now + 6000;
       p.cash += pay; addFlow(p.bank, pay);
       progGain(p, 'fare'); progGain(p, 'taxim', pay); progGain(p, 'earn', pay); progGain(p, 'rate', st);
+      careerDone(p, 'taxi', j.kind || 'standard', pay, st, tBefore);
       notice(p, `Fare done! ${'★'.repeat(st)} You earned ₦${pay.toLocaleString('en-NG')}${tip ? ` (₦${tip.toLocaleString('en-NG')} tip)` : ''}.`);
       const after = taxiLevel(p.bank.prog.st.fares);
       if (after > before) notice(p, `Taxi level ${after}! Fares now pay ${Math.round((after - 1) * 5)}% more.`);
@@ -1850,13 +1876,58 @@ function raceEligible(p, cls) {
 const racePool = (r) => [...r.entries.values()].reduce((n, e) => n + e.stake, 0);
 const raceNote = (r, msg) => { for (const id of r.entries.keys()) { const o = liveUser(id); if (o) notice(o, msg); } };
 function raceDist(r, o) { return o && o.room === 'street' && o.city === r.city ? Math.round(Math.hypot(o.x - r.route.start.x, o.z - r.route.start.z)) : -1; }
+// ----- Solo time-trials (rules in trial.js): the server runs the clock and checks every checkpoint; the course is the same for everyone -----
+function trialView(p) {
+  const lay = ctxOf(p).layout, now = Date.now(), t = p.trial;
+  const courses = [];
+  for (const c of COURSES) {
+    const route = courseRoute(lay, p.city, c); if (!route) continue;
+    const s = p.trials[c.id];
+    courses.push({ id: c.id, name: c.name, km: Math.round(routeLength(route) / 100) / 10, pars: parsOf(route), best: s ? s.best : 0, medal: s ? s.medal : 0, dist: p.room === 'street' ? Math.round(Math.hypot(p.x - route.start.x, p.z - route.start.z)) : -1 });
+  }
+  return {
+    courses, medals: MEDALS,
+    run: t ? { id: t.id, name: COURSE_BY_ID.get(t.id).name, state: t.state, goIn: t.state === 'countdown' ? Math.max(0, Math.ceil((t.goAt - now) / 1000)) : 0, elapsedMs: t.state === 'running' ? Math.max(0, now - t.goAt) : 0, progress: { done: t.idx, total: t.route.cps.length }, target: t.state === 'running' ? t.route.cps[t.idx] : t.route.start } : null,
+  };
+}
+function trialEnd(p, msg) { p.trial = null; if (msg) notice(p, msg); sendRace(p); }
+function trialFinish(p, ms) {
+  const t = p.trial, c = COURSE_BY_ID.get(t.id), medal = medalFor(ms, t.pars), prev = p.trials[t.id] || { best: 0, medal: 0 };
+  const pay = rewardFor(prev.medal, medal);
+  const rec = { best: prev.best ? Math.min(prev.best, ms) : ms, medal: Math.max(prev.medal, medal) };
+  p.trials[t.id] = rec;
+  q.setTrials.run(JSON.stringify(p.trials), p.userId);
+  if (pay > 0) { p.cash += pay; addFlow(p.bank, pay); progGain(p, 'earn', pay); }
+  progGain(p, 'race'); progGain(p, 'racexp', TRIAL_XP);
+  const secs = (ms / 1000).toFixed(1), best = rec.best === ms && prev.best ? ' New personal best!' : '';
+  notice(p, `⏱ ${c.name}: ${secs} s. ${medal ? `${MEDALS[medal]} medal.` : 'No medal this time.'}${best}${pay ? ` You earned ₦${pay.toLocaleString('en-NG')}.` : ''}`);
+  p.trial = null; save(p); sendRace(p);
+}
+function trialTick() {
+  const now = Date.now();
+  for (const p of players.values()) {
+    const t = p.trial; if (!t) continue;
+    if (p.room !== 'street' || p.city !== t.city) { trialEnd(p, 'Time trial cancelled: you left the street.'); continue; }
+    if (t.state === 'countdown') { if (now >= t.goAt) { t.state = 'running'; t.lastAt = now; notice(p, '⏱ GO!'); sendRace(p); } continue; }
+    const ms = now - t.goAt;
+    if (ms > timeLimitMs(t.pars)) { trialEnd(p, 'Time trial over: you ran out of time.'); continue; }
+    if (!p.drive) continue;
+    const tg = t.route.cps[t.idx];
+    if (Math.hypot(p.x - tg.x, p.z - tg.z) > RACE_REACH) continue;
+    const prev = t.idx === 0 ? t.route.start : t.route.cps[t.idx - 1];
+    if (now - t.lastAt < (Math.hypot(tg.x - prev.x, tg.z - prev.z) / MAX_SPEED) * 1000) continue;   // faster than possible
+    t.idx++; t.lastAt = now;
+    if (t.idx >= t.route.cps.length) trialFinish(p, ms); else { notice(p, `Checkpoint ${t.idx} / ${t.route.cps.length}`); sendRace(p); }
+  }
+}
+setInterval(trialTick, 250);
 function raceView(p) {
   const now = Date.now(), mine = raceOf(p);
   const sum = (r) => ({ id: r.id, name: r.name, format: FORMATS[r.format].label, laps: r.laps, count: r.entries.size, max: r.max, minEntry: r.minEntry, split: SPLITS[r.split].label, cls: CLASSES[r.cls], pool: racePool(r), vis: r.vis, creator: r.creatorName, km: Math.round(raceLengthKm(r) * 10) / 10 });
   const out = {
     cfg: { minFloor: MIN_ENTRY_FLOOR, minCap: MIN_ENTRY_CAP, maxPlayers: MAX_PLAYERS, maxLaps: MAX_LAPS, formats: Object.entries(FORMATS).map(([id, f]) => ({ id, label: f.label, text: f.text })), classes: Object.entries(CLASSES).map(([id, l]) => ({ id, label: l })), splits: Object.entries(SPLITS).map(([id, x]) => ({ id, label: x.label })) },
     list: [...RACES.values()].filter((r) => r.city === p.city && r.state === 'open' && r.vis === 'public' && r !== mine).map(sum),
-    mine: null, last: p.lastRace || null, cash: p.cash,
+    mine: null, last: p.lastRace || null, cash: p.cash, trials: trialView(p),
   };
   if (mine) {
     const me = mine.entries.get(p.userId), t = mine.state === 'running' || mine.state === 'countdown' ? null : null;
@@ -2004,15 +2075,6 @@ function sendBank(p, force = false) {
   }
   p.socket.emit('bank', { ...info, ledger: p.ledgerCache || [] });
 }
-// ----- Clothes and perfume -----
-function sendWardrobe(p, force = false) {
-  const where = p.room === 'boutique' && venueOpen('boutique') ? 'boutique' : p.room === HOME ? 'home' : null;
-  const info = wardrobeInfo(p.wardrobe, where);
-  const sig = JSON.stringify(info);
-  if (!force && sig === p.wardrobeSig) return;
-  p.wardrobeSig = sig;
-  p.socket.emit('wardrobe', info);
-}
 // ----- Friends, private messages, phone numbers, sending money -----
 function freshPhone() {
   for (let i = 0; i < 50; i++) {
@@ -2092,30 +2154,6 @@ function deliverDm(from, toId, toName, body, kind = 'text') {
     t.socket.emit('dm', { with: from.name, mine: false, text: body, kind, at });
   }
   from.friendsDirty = true;
-}
-
-// Buying and selling need the Boutique. Wearing, taking off and perfume work at Home or in the Boutique. Every request is rate limited.
-function fashionGate(p, atBoutique) {
-  if (p.trip) return 'Wait until you arrive.';
-  if (!atBoutique && p.room !== HOME && p.room !== 'boutique') return 'Change your clothes at home or in the Boutique.';
-  if (atBoutique) {
-    if (p.room !== 'boutique') return 'Clothes and perfume are sold at the Boutique.';
-    if (!venueOpen('boutique')) return closedText('boutique');
-  }
-  if (!allow(p.fashionTimes, 20, 5000)) return 'Slow down a little.';
-  return '';
-}
-function fashionApply(p, res) {
-  if (!res.ok) {
-    notice(p, res.why);
-    return false;
-  }
-  p.cash += res.cash;
-  if (res.cash < 0) { progGain(p, 'buy'); progGain(p, 'spend', -res.cash); }
-  if (res.cash) save(p); // money changed, so save at once
-  if (res.msg) notice(p, res.msg);
-  sendWardrobe(p, true);
-  return true;
 }
 
 // ----- Home and furniture -----
@@ -2227,7 +2265,7 @@ function dropLive(userId) {
 function save(p) {
   let room = p.trip ? p.trip.to : p.room; // a traveller is saved at their destination
   if (room === 'friendhome') room = 'street'; // a visitor wakes up outside next time
-  q.saveUser.run(p.cash, round1(p.food), round1(p.energy), round1(p.fun), round1(p.social), round1(p.clean), round1(p.toilet), room, JSON.stringify(p.story), p.lastWork, JSON.stringify(p.bills), JSON.stringify(p.skills), p.jobId, p.job2Id, p.lastWork2 || 0, serializePhones(p.handsets), p.city, p.homeCity, round1(p.stress), p.sick ? 1 : 0, p.burnout ? 1 : 0, JSON.stringify(p.vehicles), JSON.stringify(p.net), round1(p.rep), JSON.stringify(p.bank), JSON.stringify(p.home), JSON.stringify(p.wardrobe), JSON.stringify(p.fines), p.jailUntil || 0, Date.now(), JSON.stringify(p.garage), round1(p.health), JSON.stringify(p.attrs), p.userId);
+  q.saveUser.run(p.cash, round1(p.food), round1(p.energy), round1(p.fun), round1(p.social), round1(p.clean), round1(p.toilet), room, JSON.stringify(p.story), p.lastWork, JSON.stringify(p.bills), JSON.stringify(p.skills), p.jobId, p.job2Id, p.lastWork2 || 0, serializePhones(p.handsets), p.city, p.homeCity, round1(p.stress), p.sick ? 1 : 0, p.burnout ? 1 : 0, JSON.stringify(p.vehicles), JSON.stringify(p.net), round1(p.rep), JSON.stringify(p.bank), JSON.stringify(p.home), null, JSON.stringify(p.fines), p.jailUntil || 0, Date.now(), JSON.stringify(p.garage), round1(p.health), JSON.stringify(p.attrs), p.userId);
   q.saveExtra.run(p.laptop, p.job3Id, p.lastWork3 || 0, JSON.stringify(p.jobCity || {}), JSON.stringify(p.staff || {}), p.userId);
 }
 function saveAll() {
@@ -2367,14 +2405,14 @@ function startRide(p, method, mode, toId) {
   if (!door) return false;
   const realCity = Boolean(ctxOf(p).real);
   // The real cities have no street grid to follow yet: the ride goes straight there (and is quicker, because the real city is big)
-  const route = realCity ? { points: [{ x: p.x, z: p.z }, { x: door.x, z: door.z }], total: Math.max(1, Math.hypot(door.x - p.x, door.z - p.z)), start: { x: p.x, z: p.z }, end: { x: door.x, z: door.z } } : routeBetween(ctxOf(p).layout, { x: p.x, z: p.z }, door);
+  const route = realCity ? (REAL.roadRoute(p.city, { x: p.x, z: p.z }, door) || { points: [{ x: p.x, z: p.z }, { x: door.x, z: door.z }], total: Math.max(1, Math.hypot(door.x - p.x, door.z - p.z)), start: { x: p.x, z: p.z }, end: { x: door.x, z: door.z } }) : routeBetween(ctxOf(p).layout, { x: p.x, z: p.z }, door);
   const slow = method === 'bike' ? 1 : (world.event && world.event.travelTime) || 1;
   const rush = method === 'bus' || method === 'taxi' ? (world.event && world.event.travelTime ? 1.5 : 1) : 1;
   const rideSec = Math.max(4, route.total / (RIDE_SPEED[method] * (realCity ? 5 : 1)) * slow);
   const now = Date.now();
   const waitEnd = now + RIDE_WAIT[method] * rush * 1000;
   p.tx = p.x; p.tz = p.z;
-  p.trip = { to: 'street', label: ROOMS[toId].name, start: now, end: waitEnd + rideSec * 1000, ride: { k: method, route, door: { x: door.x, z: door.z }, waitEnd, rideEnd: waitEnd + rideSec * 1000, v0: route.total / rideSec, s: 0, delay: 0, blockedFor: 0, free: 0 } };
+  p.trip = { to: 'street', label: ROOMS[toId].name, start: now, end: waitEnd + rideSec * 1000, ride: { k: method, drv: method === 'car' && Boolean(p.staff.driver), route, door: { x: door.x, z: door.z }, waitEnd, rideEnd: waitEnd + rideSec * 1000, v0: route.total / rideSec, s: 0, delay: 0, blockedFor: 0, free: 0 } };
   return true;
 }
 // The vehicle keeps to its route but slows and stops for a car in its way (it used to drive straight through traffic).
@@ -2476,13 +2514,97 @@ function sendFines(p, force = false) {
   p.finesSig = sig;
   p.socket.emit('fines', view);
 }
+// ----- Crime record, evidence and wanted level (rules in crime.js) -----
+const crimeSave = (p) => q.setCrime.run(JSON.stringify(p.crime), p.userId);
+function sendWanted(p, force = false) {
+  const v = CR.view(p.crime, Date.now());
+  const sig = JSON.stringify([v.level, v.evidence.length, v.record.length, v.total]);
+  if (!force && sig === p.wantedSig) return;
+  const was = p.wantedSig ? JSON.parse(p.wantedSig)[0] : v.level;
+  p.wantedSig = sig;
+  p.socket.emit('wanted', v);
+  if (!force && v.level < was) notice(p, v.level ? `The heat is dropping. Wanted level ${v.level}.` : 'The heat is off. You are no longer wanted.');
+}
+// police: an officer saw it. The area's security score decides whether CCTV or a guard caught it too.
+function crimeDo(p, id, police = false, victim = false) {
+  const h = p.city && p.room === 'street' ? hoodAt(p.city, p.x, p.z) : null;
+  const r = CR.commit(p.crime, id, Date.now(), { police, victim, zone: h ? h.score : 0, night: ROB.night(gameHourNow()) });
+  if (!r) return;
+  crimeSave(p);
+  sendWanted(p, true);
+  if (r.after > r.before) notice(p, `Wanted level ${r.after} (${CR.CRIMES[id].label}${r.src.length ? ': ' + r.src.map((k) => CR.SRC[k].text).join(', ') : ''}).`);
+}
+setInterval(() => { for (const p of players.values()) if (p.crime) sendWanted(p); }, 3000);   // evidence fades: the wanted level falls on its own
 function lockUp(p, secs, text) {
+  if (CR.clearEvidence(p.crime)) { crimeSave(p); sendWanted(p, true); }
   p.jailUntil = Date.now() + secs * 1000;
   moveNow(p, 'police', 0, 0);
   notice(p, text);
   sendFines(p, true);
   save(p);
 }
+
+// ----- Police investigation, pursuit and arrest (rules in investigate.js) -----
+// Wanted level 2+: the police look for you. On foot an officer closes in and you choose; driving, the existing chase starts.
+function arrest(p, mult, text, pay = 0) {
+  const now = Date.now(), level = CR.levelOf(p.crime, now);
+  const charges = INV.chargesOf(p.crime, now).filter((k) => OFFENCES[k]);
+  let total = 0; const jails = [];
+  for (const k of charges) { const f = newFine(p.fines, k, world.gameMin); if (f) total += f.base; jails.push(OFFENCES[k].jailSec); addRep(p, OFFENCES[k].rep, 'the police arrested you'); }
+  if (pay) { p.cash = Math.max(0, p.cash - pay); q.addLedger.run(p.userId, 'bribe', 0, -pay, p.bank.bal, p.cash, 'Bribe', Math.floor(world.gameMin), now); p.ledgerSig = null; }
+  p.drive = null; p.riding = null;
+  const secs = INV.sentence(jails, level, mult);
+  lockUp(p, secs, `${text} You are held for ${secs} s${total ? ` and charged ₦${total.toLocaleString('en-NG')} in fines` : ''}.`);
+}
+// Your hired driver is loyal: when the police find you in the car they try to get away. It can go either way (rules in investigate.js).
+function driverChase(p, level, zone) {
+  const now = Date.now(); p.pursuitLast = now;
+  const vid = activeVehicle(p, 'car'), up = vid ? upOf(p.garage, vid) : {};
+  const out = INV.driverChase({ level, zone, engine: (up && up.engine) || 0, trans: (up && up.trans) || 0, tires: (up && up.tires) || 0, brakes: (up && up.brakes) || 0 }, robRand);
+  if (out === 'escape') { CR.coolDown(p.crime, INV.CFG.runCool); crimeSave(p); sendWanted(p, true); return notice(p, 'The police gave chase, but your driver lost them in the back streets. The heat is lower now.'); }
+  const r = p.trip.ride; p.trip = null; p.riding = null; p.x = p.tx = r.door.x; p.z = p.tz = r.door.z;
+  if (out === 'bolt') { delete p.staff.driver; return arrest(p, 1.25, 'Your driver panicked and ran. The police pulled you over. '); }
+  arrest(p, 1.25, 'Your driver could not shake the police. You are both pulled over. ');
+}
+function pursuitStart(p) {
+  if (p.pursuit) return;
+  const now = Date.now(), level = CR.levelOf(p.crime, now);
+  const id = Math.random().toString(36).slice(2, 8);
+  p.pursuit = { id, level, until: now + INV.CFG.answerMs };
+  p.pursuitLast = now;
+  p.socket.emit('pursuit', { id, level, ms: INV.CFG.answerMs, bribe: INV.canBribe(level) ? INV.bribeCost(level) : null, charges: INV.chargesOf(p.crime, now).map((k) => CR.CRIMES[k].label) });
+  p.pursuit.timer = setTimeout(() => pursuitAnswer(p, 'surrender', p.pursuit && p.pursuit.id), INV.CFG.answerMs + 500);
+}
+function pursuitAnswer(p, choice, id) {
+  const r = p.pursuit; if (!r || r.id !== id || !p.socket.connected) return;
+  clearTimeout(r.timer); p.pursuit = null; p.pursuitLast = Date.now();
+  if (p.room !== 'street') { p.socket.emit('pursuitResult', { free: true, text: 'You slipped inside and the officer lost you.' }); return; }
+  const lvl = CR.levelOf(p.crime, Date.now());
+  const res = INV.resolve(choice, { level: lvl, stamina: p.attrs.stamina, cash: p.cash }, robRand);
+  p.socket.emit('pursuitResult', { free: res.free, text: res.text });
+  if (res.free) {
+    if (res.clear) CR.clearEvidence(p.crime); else if (res.cool) CR.coolDown(p.crime, res.cool);
+    if (res.pay) { p.cash = Math.max(0, p.cash - res.pay); q.addLedger.run(p.userId, 'bribe', 0, -res.pay, p.bank.bal, p.cash, 'Bribe', Math.floor(world.gameMin), Date.now()); p.ledgerSig = null; }
+    crimeSave(p); sendWanted(p, true); notice(p, res.text);
+  } else arrest(p, res.mult, res.text, res.pay || 0);
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const p of players.values()) {
+    if (!p.socket || !p.socket.connected || !p.crime) continue;
+    const level = CR.levelOf(p.crime, now);
+    if (p.trip && p.trip.ride && p.trip.ride.drv && now >= p.trip.ride.waitEnd && level >= INV.CFG.minLevel && now - (p.pursuitLast || 0) > INV.CFG.graceMs) {
+      const hood0 = hoodAt(p.city, p.x, p.z);
+      if (Math.random() < INV.findChance(level, hood0 ? hood0.score : 0, gameHourNow())) driverChase(p, level, hood0 ? hood0.score : 0);
+      continue;
+    }
+    if (!INV.eligible({ room: p.room, jailed: now < (p.jailUntil || 0), trip: p.trip, pursuit: p.pursuit, pursuitLast: p.pursuitLast }, now, level)) continue;
+    const hood = hoodAt(p.city, p.x, p.z);
+    if (Math.random() >= INV.findChance(level, hood ? hood.score : 0, gameHourNow(), now - (p.lastMove || 0) > 20000)) continue;
+    if (p.drive) { if (!p.wanted) { p.pursuitLast = now; startChase(p, 'evading', 'Police spotted your car. Lose them, or pull over!'); } }
+    else if (!p.shift) pursuitStart(p);
+  }
+}, Number(process.env.POLICE_TICK_MS) || INV.CFG.tickMs).unref();
 const stealRand = () => (process.env.STEAL_CATCH === '1' ? 0 : process.env.STEAL_CATCH === '0' ? 0.99 : Math.random());
 
 // ----- Driving and the police chase -----
@@ -2491,9 +2613,11 @@ function startChase(p, offence, text) {
   const now = Date.now();
   if (!p.wanted) {
     p.wanted = newChase(now, [offence]);
+    crimeDo(p, offence, offence === 'speeding' || offence === 'evading');
     notice(p, text || 'The police are after you! Lose them, or pull over and take the fine.');
   } else if (!p.wanted.offences.has(offence)) {
     p.wanted.offences.add(offence);
+    crimeDo(p, offence, offence === 'speeding' || offence === 'evading');
     notice(p, text || 'More trouble with the police!');
   }
 }
@@ -2501,7 +2625,7 @@ function startChase(p, offence, text) {
 function settleOffences(p, why) {
   const w = p.wanted;
   const kinds = w ? [...w.offences] : [];
-  if (w && now_() - w.since > 8000 && !w.offences.has('evading') && w.cops.length) kinds.push('evading');
+  if (w && now_() - w.since > 8000 && !w.offences.has('evading') && w.cops.length) { kinds.push('evading'); crimeDo(p, 'evading', true); }
   let jail = 0, total = 0, rep = 0;
   for (const k of kinds) {
     const f = newFine(p.fines, k, world.gameMin);
@@ -2938,6 +3062,7 @@ io.on('connection', (socket) => {
     return;
   }
 
+  const oldFashion = legacyRefund(saved.wardrobe);   // the retired clothes shop: paid back once, the wardrobe is then cleared on the next save
   const p = {
     id: socket.id,
     userId: user.id,
@@ -2951,7 +3076,7 @@ io.on('connection', (socket) => {
     trip: null,
     x: room === 'street' ? spawnOf(homeCity).x : 0, z: room === 'street' ? spawnOf(homeCity).z : 0, tx: room === 'street' ? spawnOf(homeCity).x : 0, tz: room === 'street' ? spawnOf(homeCity).z : 0,
     color: COLORS[user.id % COLORS.length],
-    cash: saved.cash,
+    cash: saved.cash + oldFashion,
     food: saved.food,
     energy: saved.energy,
     fun: saved.fun,
@@ -2982,12 +3107,14 @@ io.on('connection', (socket) => {
     houseStock: parseStock(saved.house_stock),
     garage: parseGarage(saved.garage, new Set(Object.keys(VEHICLES))),
     homeTimes: [],
-    wardrobe: parseWardrobe(saved.wardrobe),
     faceShape: (() => { try { const a = JSON.parse(saved.face); return Array.isArray(a) && a.length === FACE_N && a.every((n) => Number.isInteger(n) && n >= -3 && n <= 3) ? a : new Array(FACE_N).fill(0); } catch { return new Array(FACE_N).fill(0); } })(),
     lookDone: saved.look_done !== 0,
     look2: parseLook2(saved.look2),
     ara: (() => { try { return saved.ara ? cleanAra(JSON.parse(saved.ara)) : null; } catch { return null; } })(),
     araV: Number.isInteger(saved.ara_v) ? saved.ara_v : 0,
+    trials: parseTrials(saved.trials),
+    crime: CR.parseCrime(saved.crime),
+    trial: null,
     araOwn: (() => { try { return new Set((JSON.parse(saved.ara_own || '[]') || []).filter((k) => PREMIUM_BY_KEY.has(k))); } catch { return new Set(); } })(),
     body: saved.body === 'woman' ? 'woman' : 'man',
     eyes: EYE_IDS.includes(saved.eyes) ? saved.eyes : 'brown',
@@ -3007,7 +3134,6 @@ io.on('connection', (socket) => {
     lastKnock: 0,
     lastPatrol: Date.now(),
     finesSig: null,
-    fashionTimes: [],
     socialTimes: [],
     stockTimes: [],
     dmTimes: [],
@@ -3100,10 +3226,10 @@ io.on('connection', (socket) => {
   sendProg(p);
   sendDeliv(p);
   sendHome(p, true);
-  sendWardrobe(p, true);
+  if (oldFashion > 0) { save(p); notice(p, `The old clothes and perfume shop has closed. You were paid back ₦${oldFashion.toLocaleString('en-NG')} for what you owned. New looks are in Boutique > 3D Styles.`); }
   sendFines(p, true);
+  sendWanted(p, true);
   sendFriends(p, true);
-  socket.emit('fashion', fashionCatalog());
   sendVehicles(p);
   sendStaff(p);
 
@@ -3155,10 +3281,13 @@ io.on('connection', (socket) => {
   socket.on('araBuy', (req) => {
     if (!req || typeof req.key !== 'string' || !allow(p.socialTimes, 12, 10000)) return;
     const it = PREMIUM_BY_KEY.get(req.key); if (!it) return;
+    if (!atBoutique(p)) return notice(p, p.room === 'boutique' ? closedText('boutique') : 'Looks are sold at the Boutique.');
     if (p.araOwn.has(it.key)) return notice(p, `You already own ${it.label}.`);
+    { const lk = lockOf(it.req, p.bank.prog); if (lk) return notice(p, `${it.label} is locked: ${lk.text}.`); }
     if (p.cash < it.price) return notice(p, `Not enough cash. ${it.label} costs ₦${it.price}.`);
     p.cash -= it.price; p.araOwn.add(it.key);
     q.setAraOwn.run(JSON.stringify([...p.araOwn]), p.userId);
+    progGain(p, 'buy'); progGain(p, 'spend', it.price);
     notice(p, `${it.label} unlocked. Wear it in the character creator.`);
     sendAraShop(p);
   });
@@ -3794,7 +3923,7 @@ io.on('connection', (socket) => {
     if (p.room === 'depot' && !p.deliv && (!p.dOffers || Date.now() - p.dOffersAt > 60000)) {
       const ctx = ctxOf(p), o = ctx.layout.doors.depot;
       const lvl = courierLevel(p.bank.prog.st.deliv);
-      p.dOffers = o ? makeOffers(ctx.layout, o, lvl, Math.random, Boolean(activeVehicle(p, 'car'))) : [];
+      p.dOffers = o ? makeOffers(ctx.layout, o, lvl, Math.random, Boolean(activeVehicle(p, 'car')), tierNow(p), careerBonus(tierNow(p))) : [];
       p.dOffersAt = Date.now();
     }
     sendDeliv(p);
@@ -3831,7 +3960,7 @@ io.on('connection', (socket) => {
     if (!t.on || !r || t.job) return;
     if (Date.now() > r.expires) { t.req = null; return sendTaxi(p); }
     if (p.deliv) return notice(p, 'Finish your delivery first.');
-    const fare = baseFare(r, taxiLevel(p.bank.prog.st.fares));
+    const fare = fareOf(p, r);
     t.job = { ...r, fare, stage: 'pickup', endsAt: Date.now() + r.pickLimit * 1000 };
     t.req = null;
     notice(p, `Pick up ${r.name} at ${pointName(p, r.pick)}.`);
@@ -4150,10 +4279,27 @@ io.on('connection', (socket) => {
     notice(p, `The valet brought your ${VEHICLES[id].label}.`);
     save(p); sendVeh(p);
   });
+  if (process.env.RACE_TEST) socket.on('trialTp', (w) => { const t = p.trial; if (!t) return; const g = w === 'start' ? t.route.start : t.route.cps[t.idx]; p.x = p.tx = g.x; p.z = p.tz = g.z; if (p.drive) { p.drive.x = g.x; p.drive.z = g.z; } });
   if (process.env.RACE_TEST) socket.on('raceTp', (w) => { const r = raceOf(p); if (!r) return; const t = w === 'start' ? r.route.start : targetOf(r, r.entries.get(p.userId).idx); p.x = p.tx = t.x; p.z = p.tz = t.z; if (p.drive) { p.drive.x = t.x; p.drive.z = t.z; } });
   socket.on('raceOpen', () => { if (allow(p.socialTimes, 20, 10000)) sendRace(p); });
+  socket.on('trialStart', (req) => {
+    if (!req || typeof req.id !== 'string' || !allow(p.socialTimes, 8, 10000)) return;
+    const c = COURSE_BY_ID.get(req.id); if (!c) return;
+    if (p.trial) return notice(p, 'You are already on a time trial.');
+    if (raceOf(p)) return notice(p, 'Finish or leave your race first.');
+    if (jailLeft(p)) return;
+    if (p.room !== 'street' || p.trip || p.deliv) return notice(p, 'Go out on the street, in your vehicle, to start a time trial.');
+    const el = raceEligible(p, 'any'); if (!el.ok) return notice(p, el.why);
+    const route = courseRoute(ctxOf(p).layout, p.city, c); if (!route) return notice(p, 'This city has no room for that course.');
+    const d = Math.hypot(p.x - route.start.x, p.z - route.start.z);
+    if (d > START_RADIUS) return notice(p, `Drive to the start line first (a pillar marks it). You are ${Math.round(d)} m away.`);
+    p.trial = { id: c.id, city: p.city, route, pars: parsOf(route), state: 'countdown', goAt: Date.now() + COUNTDOWN_SECONDS * 1000, idx: 0, lastAt: 0 };
+    notice(p, `⏱ ${c.name}: starts in ${COUNTDOWN_SECONDS} seconds. Get in your vehicle.`); sendRace(p);
+  });
+  socket.on('trialCancel', () => { if (p.trial && allow(p.socialTimes, 10, 10000)) trialEnd(p, 'Time trial cancelled.'); });
   socket.on('raceCreate', (req) => {
     if (!allow(p.socialTimes, 8, 10000)) return;
+    if (p.trial) return notice(p, 'Finish your time trial first.');
     if (raceOf(p)) return notice(p, 'You are already in a race.');
     if (jailLeft(p)) return;
     const c = checkConfig(req, p.cash);
@@ -4174,6 +4320,7 @@ io.on('connection', (socket) => {
   socket.on('raceJoin', (req) => {
     if (!req || typeof req.id !== 'string' || !allow(p.socialTimes, 10, 10000)) return;
     const r = RACES.get(req.id) || [...RACES.values()].find((x) => x.vis === 'private' && x.city === p.city && x.code === String(req.code || '') && x.state === 'open');
+    if (p.trial) return notice(p, 'Finish your time trial first.');
     if (!r || r.state !== 'open') return notice(p, 'That race is not open.');
     if (raceOf(p)) return notice(p, 'You are already in a race.');
     if (r.city !== p.city) return notice(p, 'That race is in another city.');
@@ -4573,40 +4720,6 @@ io.on('connection', (socket) => {
     sendPhones(p);
   });
 
-  // Requests for clothes and perfume. Prices and ownership are decided here, never in the browser.
-  socket.on('shopBuy', (req) => {
-    const why = fashionGate(p, true);
-    if (why) return notice(p, why);
-    if (!req || typeof req !== 'object') return;
-    if (req.kind === 'clothes' && CLOTHES[req.id] && CLOTHES[req.id].slot === 'dress' && !(p.look2 && p.look2.g === 'f')) return notice(p, 'Dresses are only sold in the women\'s range for now.');
-    if (req.kind === 'clothes' && Object.hasOwn(CLOTHES, req.id) && needLevel(p, needClothes(CLOTHES[req.id]), CLOTHES[req.id].slot === 'acc' ? 'This accessory' : 'This clothing collection')) return;
-    if (req.kind === 'clothes') fashionApply(p, buyClothes(p.wardrobe, p.cash, req.id));
-    else if (req.kind === 'perfume') fashionApply(p, buyPerfume(p.wardrobe, p.cash, req.id));
-  });
-  socket.on('shopSell', (req) => {
-    const why = fashionGate(p, true);
-    if (why) return notice(p, why);
-    if (!req || typeof req !== 'object') return;
-    if (req.kind === 'clothes') fashionApply(p, sellClothes(p.wardrobe, req.id));
-    else if (req.kind === 'perfume') fashionApply(p, sellPerfume(p.wardrobe, req.uid));
-  });
-  socket.on('wear', (id) => {
-    const why = fashionGate(p, false);
-    if (why) return notice(p, why);
-    if (CLOTHES[id] && CLOTHES[id].slot === 'dress' && !(p.look2 && p.look2.g === 'f')) return notice(p, 'That dress is cut for the women\'s body.');
-    fashionApply(p, wear(p.wardrobe, id));
-  });
-  socket.on('takeOff', (slot) => {
-    const why = fashionGate(p, false);
-    if (why) return notice(p, why);
-    fashionApply(p, takeOff(p.wardrobe, slot));
-  });
-  socket.on('spritz', (uid) => {
-    const why = fashionGate(p, false);
-    if (why) return notice(p, why);
-    fashionApply(p, spritz(p.wardrobe, uid));
-  });
-
   // ----- Friends and messages -----
   socket.on('friendsOpen', () => sendFriends(p, true));
   socket.on('friendAdd', (req) => {
@@ -4908,20 +5021,6 @@ io.on('connection', (socket) => {
     const greets = NPCS[id].greet;
     questEvent(p, 'talk', { npc: id });
     const dlg = dialogFor(p, id, greets[Math.floor(Math.random() * greets.length)]);
-    // A nice scent or a very good outfit can earn a compliment. One chance per person every 12 minutes (saved, so logging out does not reset it).
-    const now = Date.now();
-    const w = p.wardrobe;
-    if ((scentOf(w) || outfitOf(w).bestTier >= 2) && (w.comp[id] || 0) <= now) {
-      w.comp[id] = now + COMPLIMENT_COOLDOWN_MS;
-      const cp = compliment(w);
-      if (cp) {
-        dlg.compliment = cp.text;
-        if (cp.rel) addRel(p, id, cp.rel);
-        if (cp.social) p.social = Math.min(100, p.social + cp.social);
-        dlg.rel = Math.round(relOf(p.net, id));
-        dlg.relLabel = relLabel(relOf(p.net, id));
-      }
-    }
     socket.emit('npcDialog', dlg);
     sendPeople(p);
   });
@@ -5032,6 +5131,10 @@ io.on('connection', (socket) => {
     sendStaff(p);
   });
   socket.on('staffRefresh', () => sendStaff(p));
+  socket.on('staffLook', (look) => {
+    if (typeof look !== 'string' || !p.staff.driver || !lookOk(look)) return;
+    p.staff.driver.look = look; notice(p, 'Your driver has a new look.'); sendStaff(p);
+  });
   socket.on('staffFire', (id) => {
     if (typeof id !== 'string' || !fireStaff(p.staff, id)) return;
     notice(p, `You let your ${STAFF[id].label.toLowerCase()} go.`);
@@ -5286,13 +5389,55 @@ io.on('connection', (socket) => {
       p.cash += r.loot;
       q.addLedger.run(p.userId, 'theft', 0, r.loot, p.bank.bal, p.cash, 'Stolen cash', Math.floor(world.gameMin), now);
       p.ledgerSig = null;
+      crimeDo(p, 'theft', false);
       return notice(p, `You grabbed ₦${r.loot.toLocaleString('en-NG')} and slipped away.`);
     }
+    crimeDo(p, 'theft', true);
     const f = newFine(p.fines, 'theft', world.gameMin);
     addRep(p, OFFENCES.theft.rep, 'you were caught stealing');
     const fineText = f ? ` Fine: ₦${f.base.toLocaleString('en-NG')}.` : ' (Your record is already full.)';
     lockUp(p, OFFENCES.theft.jailSec, `Caught stealing! Police took you to the station.${fineText}`);
   });
+
+  // ----- Player-to-player robbery (rules in pvp.js) -----
+  socket.on('pvpRob', (req) => {
+    if (!req || typeof req.id !== 'string' || !allow(p.socialTimes, 6, 10000)) return;
+    const v = players.get(req.id);
+    const view = (o) => ({ id: o.id, userId: o.userId, city: o.city, room: o.room, x: o.x, z: o.z, cash: o.cash, level: levelNow(o.bank.prog), joinedAt: o.joinedAt, online: Boolean(o.socket && o.socket.connected),
+      jailed: Date.now() < (o.jailUntil || 0), busy: Boolean(o.trip || o.shift || o.drive || o.rob || o.trial || raceOf(o)), pv: o.crime.pv });
+    if (!v) return notice(p, 'That player is not around.');
+    const now = Date.now(), day = dayKey();
+    const c = PVP.check(view(p), view(v), { now, day, friends: isFriend(p.userId, v.userId) });
+    if (!c.ok) return notice(p, c.why);
+    const hood = hoodAt(p.city, p.x, p.z), zone = hood ? hood.score : 0;
+    const atk = PVP.attackRating(p.attrs, levelNow(p.bank.prog)), def = defenceRating(v.attrs, levelNow(v.bank.prog));
+    const r = PVP.resolve(v.cash, atk, def, zone, gameHourNow(), robRand);
+    PVP.record(p.crime.pv, v.crime.pv, v.userId, now, day);
+    if (r.win) {
+      v.cash = Math.max(0, v.cash - r.amount); p.cash += r.amount;
+      q.addLedger.run(p.userId, 'robbery', 0, r.amount, p.bank.bal, p.cash, 'Robbed a player', Math.floor(world.gameMin), now);
+      q.addLedger.run(v.userId, 'robbed', 0, -r.amount, v.bank.bal, v.cash, 'Robbed by a player', Math.floor(world.gameMin), now);
+      p.ledgerSig = null; v.ledgerSig = null;
+      v.health = Math.max(1, v.health - r.hurtVictim);
+      notice(p, `You robbed ${v.name} and took ₦${r.amount.toLocaleString('en-NG')}.`);
+      notice(v, `${p.name} robbed you of ₦${r.amount.toLocaleString('en-NG')}.`);
+      crimeDo(p, 'robbery', false, true);
+    } else {
+      p.health = Math.max(1, p.health - r.hurtRobber);
+      notice(p, `${v.name} fought you off. You got hurt and took nothing.`);
+      notice(v, `${p.name} tried to rob you but you fought them off.`);
+      crimeDo(p, 'assault', false, true);
+    }
+    crimeSave(v);
+    p.socket.emit('pvpResult', { win: r.win, amount: r.amount, name: v.name });
+    v.socket.emit('pvpResult', { win: !r.win, amount: r.win ? -r.amount : 0, name: p.name, victim: true });
+  });
+  socket.on('pursuitChoice', (req) => {
+    if (!req || typeof req.id !== 'string' || !['surrender', 'run', 'bribe'].includes(req.choice)) return;
+    pursuitAnswer(p, req.choice, req.id);
+  });
+  if (process.env.TEST_CRIME) socket.on('testPursuit', () => pursuitStart(p));
+  if (process.env.TEST_CRIME) socket.on('testCrime', (id) => { if (typeof id === 'string') crimeDo(p, id, true); });
   // At the station counter: pay one fine or all you can.
   socket.on('payFine', (id) => {
     if (p.trip || p.room !== 'police') return notice(p, 'Fines are paid at the Police Station.');
@@ -5420,14 +5565,21 @@ setInterval(() => {
     stepSpeed(d, p.driveIn, dt);
     const hit = moveDrive(d, dt, carBlocked);
     p.x = p.tx = d.x; p.z = p.tz = d.z; p.riding = d.kind; p.ry = d.ry;
-    if (hit >= 14) {
-      // a serious crash: ambulance, and the police hear about what you did
-      stopDriving(p);
-      if (p.wanted) settleOffences(p);
-      hurtByCar(p, hit);
-      continue;
+    if (hit > 0) {
+      const out = crashOutcome(hit, d, p.health, robRand);
+      if (out === 'serious') {
+        // a serious crash: ambulance, and the police hear about what you did
+        stopDriving(p);
+        if (p.wanted) settleOffences(p);
+        hurtByCar(p, hit);
+        continue;
+      }
+      if (now - (p.crashNote || 0) > 3000) {
+        p.crashNote = now;
+        if (out === 'hard') { p.health = Math.max(5, p.health - 8); p.stress = clampStress(p.stress + 12); notice(p, 'Hard hit! You are shaken and hurt, but you drive on.'); }
+        else if (out === 'bump') { p.stress = clampStress(p.stress + 4); notice(p, 'You crashed into something!'); }
+      }
     }
-    if (hit > 5 && now - (p.crashNote || 0) > 3000) { p.crashNote = now; notice(p, 'You crashed into something!'); }
     // running people over
     for (const o of players.values()) {
       if (o === p || o.room !== p.room || o.city !== p.city || o.trip || o.drive) continue;
@@ -5500,6 +5652,7 @@ setInterval(() => {
         p.drive = null; p.riding = null;
         lockUp(p, ARREST_JAIL_SEC, `The checkpoint officer checked your record: unpaid fines. You are arrested.${paid ? ` They took ₦${paid.toLocaleString('en-NG')}.` : ''}`);
       } else if (v > SPEED_LIMIT) {
+        crimeDo(p, 'speeding', true);
         const f = newFine(p.fines, 'speeding', world.gameMin);
         if (f) { addRep(p, OFFENCES.speeding.rep, 'speeding past a checkpoint'); sendFines(p, true); notice(p, `Checkpoint: you were speeding. A fine of ₦${f.base.toLocaleString('en-NG')} is on your record.`); }
       } else notice(p, 'Checkpoint: the officer checked you and waved you through.');
@@ -5764,9 +5917,7 @@ setInterval(() => {
     }
     sendBank(p);
     sendHome(p);
-    // Perfume fades with time spent online.
-    if (tickScent(p.wardrobe, realMs / 60000)) notice(p, 'Your perfume has worn off.');
-    sendWardrobe(p);
+    sendAraShop(p, false);
     sendFriends(p);
     sendFines(p);
     // A visitor is shown out when their host leaves home (or logs off).

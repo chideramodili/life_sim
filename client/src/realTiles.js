@@ -115,7 +115,7 @@ async function getTile(cityId, k) {
   return null;
 }
 import { makeGrid, addRoad, nameAt } from './streetIndex.js';
-import { newAcc, accGeometry, addRoadDetail, asphaltColour, rankOf, lampSpots, addLamp } from './roadLook.js';
+import { newAcc, accGeometry, addRoadDetail, asphaltColour, rankOf, lampSpots, addLamp, signSpots, addSign, benchSpots, addBench, benchSeats } from './roadLook.js';
 export function createRealTiles(cityId, half, T, N, theme = {}) {
   const group = new THREE.Group();
   const wtex = windowTex();
@@ -158,6 +158,8 @@ export function createRealTiles(cityId, half, T, N, theme = {}) {
       for (const a of t.areas) areaQueue.push({ t, a });
     }).catch(() => { t.state = 'none'; });
   }
+  // Benches beside one road of a chunk (not inside a building, never on a bridge).
+  const benchesOf = (s, r) => (r.b ? [] : benchSpots(r.p, r.w, r.c).filter((b) => !s.blds.some((q) => q.p && inPoly(b.x, b.z, q.p))));
   function buildChunk(s) {
     const parts = [];
     const acc = newAcc();
@@ -171,6 +173,8 @@ export function createRealTiles(cityId, half, T, N, theme = {}) {
     for (const r of s.roads) {
       if (r.b) continue;
       for (const l of lampSpots(r.p, r.w, r.c)) { if (s.blds.some((b) => b.p && inPoly(l.x, l.z, b.p))) continue; addLamp(lampDark, lampBulb, l.x, l.z, l.ax, l.az); }
+      for (const g of signSpots(r.p, r.w, r.c)) { if (s.blds.some((b) => b.p && inPoly(g.x, g.z, b.p))) continue; addSign(lampDark, g); }
+      for (const b of benchesOf(s, r)) addBench(lampDark, b);
     }
     parts.push(accGeometry(lampDark));
     for (const b of s.blds) {
@@ -193,6 +197,16 @@ export function createRealTiles(cityId, half, T, N, theme = {}) {
   return {
     group,
     streetAt(x, z) { const t = tiles.get(tileKey(Math.floor((x + half) / T), Math.floor((z + half) / T))); const ts = [t]; for (const [dx, dz] of [[-20, 0], [20, 0], [0, -20], [0, 20]]) { const u = tiles.get(tileKey(Math.floor((x + dx + half) / T), Math.floor((z + dz + half) / T))); if (u && u !== t) ts.push(u); } return nameAt(ts.filter((u) => u && u.state === 'ready').map((u) => u.names), x, z); },
+    // Every bench seat within 12 m of (x, z): { x, z, f }.
+    seats(x, z) {
+      const out = [], t = tiles.get(tileKey(Math.floor((x + half) / T), Math.floor((z + half) / T)));
+      if (!t || t.state !== 'ready') return out;
+      for (const s of t.chunks.values()) {
+        if (Math.abs(s.x - x) > CH + 20 || Math.abs(s.z - z) > CH + 20) continue;
+        for (const r of s.roads) for (const b of benchesOf(s, r)) if (Math.hypot(b.x - x, b.z - z) < 12) out.push(...benchSeats(b));
+      }
+      return out;
+    },
     get tilesLoaded() { return [...tiles.values()].filter((t) => t.state === 'ready').length; },
     // d is how bright the world is (1 = day). The street-light bulbs glow when it is dark.
     setLight(d) { const k = Math.max(0, Math.min(1, (0.75 - d) / 0.5)); bulbMat.color.setRGB(0.54 + 0.46 * k, 0.52 + 0.4 * k, 0.44 + 0.1 * k); },

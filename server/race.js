@@ -4,6 +4,7 @@
 export const FORMATS = {
   sprint: { label: 'Sprint (point to point)', text: 'Start line to a finish line through checkpoints.' },
   circuit: { label: 'Circuit (laps)', text: 'Loop around the same checkpoints for a number of laps.' },
+  drag: { label: 'Drag (one straight run)', text: 'A long straight dash from the start line to a single finish line. First across wins.' },
 };
 export const CLASSES = { any: 'Any vehicle', car: 'Cars only', bike: 'Bicycles only', stock: 'Stock only (no upgrades)' };
 export const SPLITS = { win: { label: 'Winner takes all', pct: [100] }, top3: { label: 'Top three: 60% / 25% / 15%', pct: [60, 25, 15] } };
@@ -45,6 +46,13 @@ export function checkConfig(req, cash) {
 // A route: start point plus the checkpoints in order (the last one is the finish). Circuit loops back to the start line.
 export function makeRoute(layout, format, rnd) {
   const all = doorsOf(layout), pts = [];
+  if (format === 'drag') {   // one long run: a start and a finish 300 to 700 m apart
+    for (let tries = 0; tries < 2000; tries++) {
+      const a = all[Math.floor(rnd() * all.length)], b = all[Math.floor(rnd() * all.length)], d = a && b ? dist(a, b) : 0;
+      if (d >= 300 && d <= 700) return { start: { x: a.x, z: a.z }, cps: [{ x: b.x, z: b.z }] };
+    }
+    return null;
+  }
   for (let tries = 0; tries < 800 && pts.length < 4; tries++) {
     const a = all[Math.floor(rnd() * all.length)];
     if (pts.every((b) => dist(a, b) >= 70 && dist(a, b) <= 260)) pts.push(a);

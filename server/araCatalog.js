@@ -1,6 +1,7 @@
 // Adulthood: what a player can pick in the avatar creator (Ara 3D Gen settings). Each item is free or premium.
 // `prem: true` means it is meant to be sold for real money / unlocked. In this test page nothing is enforced: when the server side
 // is built, the server must check ownership (never trust the browser) before an avatar with a premium item is saved.
+import { styleReq } from './unlocks.js';
 const T = (id) => id.replace(/^set_/, '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 const mk = (ids, prem = []) => ids.map((id) => ({ id, label: T(id), prem: prem.includes(id) }));
 
@@ -49,7 +50,7 @@ export const GROUP_LABEL = { hair: 'Hair', facialHair: 'Facial hair', outfit: 'O
 export const priceOf = (k, id) => (BASE_PRICE[k] || 10000) * (LUXURY.test(id) ? 3 : 1);
 const nice = (l) => l.replace(/(Elegant|Casual|Work)suit/g, '$1 Suit').replace(/([A-Za-z])(\d+)$/, '$1 $2');
 const ALL = [];
-for (const k of Object.keys(BASE_PRICE)) for (const it of CAT[k] || []) if (it.prem) ALL.push({ k, id: it.id, label: nice(it.label), group: GROUP_LABEL[k], price: priceOf(k, it.id), key: `${k}:${it.id}` });
+for (const k of Object.keys(BASE_PRICE)) for (const it of CAT[k] || []) if (it.prem) ALL.push({ k, id: it.id, label: nice(it.label), group: GROUP_LABEL[k], price: priceOf(k, it.id), req: styleReq({ k }, LUXURY.test(it.id)), key: `${k}:${it.id}` });
 export const PREMIUM_ITEMS = ALL;
 export const PREMIUM_BY_KEY = new Map(ALL.map((x) => [x.key, x]));
 // The premium items a character uses, as "category:id" keys.

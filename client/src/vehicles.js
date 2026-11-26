@@ -126,7 +126,7 @@ export function makeVehicle(kind, model) {
   const swap = () => {
     const c = carClone(name);
     if (!c) return;
-    for (const ch of g.children.slice()) g.remove(ch);
+    for (const ch of g.children.slice()) if (!ch.userData.keep) g.remove(ch);   // a driver figure stays
     g.add(c);
     g.userData.wheels = c.userData.wheels;
     g.userData.model = name;
@@ -179,3 +179,22 @@ export const DRIVER_SEAT = {
   sports: { x: 0.34, z: -0.05, y: -0.08 }, racer: { x: 0.0, z: -0.1, y: -0.12 },
 };
 export const driverSeat = (model) => DRIVER_SEAT[model] || { x: 0.36, z: -0.05, y: 0 };
+
+// A hired driver, sitting at the wheel. Drawn from simple shapes so it needs no model file. look: 'chauffeur' | 'casual' | 'racer'.
+export const DRIVER_LOOK_COLORS = { chauffeur: { top: 0x15161a, trim: 0xffffff, hat: 0x15161a }, casual: { top: 0xf2a33a, trim: 0x2a6fd0, hat: null }, racer: { top: 0xc8202a, trim: 0xffffff, hat: 0xe8e8ee } };
+export function makeDriverFigure(look = 'chauffeur') {
+  const c = DRIVER_LOOK_COLORS[look] || DRIVER_LOOK_COLORS.chauffeur, g = new THREE.Group();
+  const mat = (col) => new THREE.MeshLambertMaterial({ color: col });
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.5, 0.26), mat(c.top)); torso.position.y = 0.52; g.add(torso);
+  const legs = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.5), mat(look === 'casual' ? c.trim : 0x222428)); legs.position.set(0, 0.22, 0.2); g.add(legs);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 12), mat(0x7a4a2e)); head.position.y = 0.94; g.add(head);
+  if (c.hat) { const hat = new THREE.Mesh(look === 'racer' ? new THREE.SphereGeometry(0.17, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62) : new THREE.CylinderGeometry(0.14, 0.17, 0.1, 14), mat(c.hat)); hat.position.y = look === 'racer' ? 0.95 : 1.1; g.add(hat); }
+  for (const s of [-1, 1]) { const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.42), mat(c.top)); arm.position.set(0.22 * s, 0.62, 0.22); g.add(arm); }
+  if (look === 'chauffeur') { const tie = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.3, 0.02), mat(0xb3261e)); tie.position.set(0, 0.55, 0.14); g.add(tie); }
+  g.scale.setScalar(0.82); g.userData.keep = true;
+  return g;
+}
+
+// Where the driver figure sits in each car (the hired-driver view): the measured driver's seat plus a correction per model.
+const FIG_OFF = { taxi: { z: 0.2 }, taxi90: { z: 0.2 }, sports: { y: -0.08 } };
+export function driverFigureSpot(model) { const s = driverSeat(model), o = FIG_OFF[model] || {}; return { x: s.x, y: s.y + 0.3 + (o.y || 0), z: s.z + (o.z || 0) }; }

@@ -1,5 +1,6 @@
 // Adulthood: the Delivery Driver career screen. Take a job at the Delivery Depot, then follow the glowing pillar to the pickup and the drop-off.
 // The server picks the places, runs the clock and pays; this file shows the offers, the job pill and the pillar.
+import { careerCard } from './careerUi.js';
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const naira = (n) => '₦' + Math.round(n).toLocaleString('en-NG');
@@ -47,7 +48,7 @@ export function initDelivery(socket, getStreet) {
     const lv = el('div', 'dvRow');
     lv.append(el('div', 'dvTop', `Courier level ${d.level}`), el('div', 'dvSub', `${d.deliveries} deliveries · earned ${naira(d.earned)} · +${(d.level - 1) * 5}% pay`));
     if (d.next) { const b = el('div', 'dvBar'), i = el('i'); i.style.width = Math.min(100, ((d.deliveries % 5) / 5) * 100) + '%'; b.append(i); lv.append(b, el('div', 'dvSub', `${d.next - d.deliveries} more deliveries to level ${d.level + 1}`)); }
-    body.append(lv);
+    body.append(lv, careerCard(d.career, d.locked));
     if (d.job) {
       const r = el('div', 'dvRow');
       r.append(el('div', 'dvTop', `${d.job.icon} ${d.job.title}`), el('div', 'dvSub', `Pick up: ${d.job.pick.name}`), el('div', 'dvSub', `Deliver to: ${d.job.drop.name}`), el('div', 'dvSub', 'Go outside, get in your vehicle and follow the glowing pillar.'));

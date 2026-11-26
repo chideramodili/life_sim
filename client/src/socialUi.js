@@ -100,10 +100,12 @@ export function initSocial(socket) {
         const url = carThumb(v.model);
         if (url) { const img = el('img', 'carThumb'); img.src = url; img.alt = v.label; row.append(img); } else loadCar(v.model).then(() => { vehiclesSig = ''; paintVehicles(); });
       }
+      const lk = !v.owned && v.lock ? v.lock : null;
       const btn = v.owned
         ? el('button', 'mini hot billPay', v.using ? 'You drive this' : 'Drive this one')
-        : el('button', 'mini hot billPay', vehicles.here ? 'Buy' : 'Kanis Motors is closed');
-      btn.disabled = v.owned ? v.using : !vehicles.here;
+        : el('button', 'mini hot billPay', lk ? `🔒 ${lk.text}` : vehicles.here ? 'Buy' : 'Kanis Motors is closed');
+      btn.disabled = v.owned ? v.using : (!vehicles.here || Boolean(lk));
+      if (lk) row.classList.add('locked');
       btn.addEventListener('click', () => socket.emit(v.owned ? 'useVehicle' : 'buyVehicle', v.id));
       row.append(head, el('div', 'billWho', v.text), btn);
       body.append(row);

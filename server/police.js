@@ -6,6 +6,8 @@ export const OFFENCES = {
   hitrun: { label: 'Hit and run', fine: 8000, rep: -15, jailSec: 90 },
   evading: { label: 'Evading police', fine: 5000, rep: -8, jailSec: 90 },
   speeding: { label: 'Speeding', fine: 2500, rep: -3, jailSec: 45 },
+  assault: { label: 'Assault', fine: 10000, rep: -12, jailSec: 120 },
+  robbery: { label: 'Robbery', fine: 20000, rep: -20, jailSec: 180 },
 };
 export const STEAL = { min: 1500, max: 4000, catchChance: 0.35, cooldownMs: 20000 };
 export const GRACE_DAYS = 1;             // a fine can be paid at face value for one game day

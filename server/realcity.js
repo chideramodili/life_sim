@@ -117,6 +117,40 @@ function load(city) {
 }
 
 // A free rectangle w x d beside a road, facing it. Returns the centre and the door (on the road side), or null.
+// Every drawn road (any width, bridges left out) of the middle tiles, kept in a 32 m grid so a lookup is fast.
+const GRID = 32;
+function roadGrid(hub) {
+  if (hub.rgrid) return hub.rgrid;
+  const cells = new Map();
+  for (let di = -1; di <= 0; di++) for (let dj = -1; dj <= 0; dj++) {
+    const t = hub.tileJson(Math.floor(hub.n / 2) + di, Math.floor(hub.n / 2) + dj); if (!t) continue;
+    for (const r of t.roads) { if (r.b) continue; for (let q = 0; q + 1 < r.p.length; q++) {
+      const [ax, az] = r.p[q], [bx, bz] = r.p[q + 1], steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / (GRID / 2)));
+      const seg = { ax, az, bx, bz, w: r.w }, seen = new Set();
+      for (let k = 0; k <= steps; k++) for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
+        const key = (Math.floor((ax + (bx - ax) * k / steps) / GRID) + ox) + ',' + (Math.floor((az + (bz - az) * k / steps) / GRID) + oz);
+        if (seen.has(key)) continue; seen.add(key); let l = cells.get(key); if (!l) cells.set(key, (l = [])); l.push(seg);
+      }
+    } }
+  }
+  hub.rgrid = cells; return cells;
+}
+// Gap (metres) between a point and the nearest road edge (negative = on the road), and the way out of the road. Roads further than ~32 m are ignored.
+function roadGap(hub, x, z) {
+  let best = 1e9, nx = 0, nz = 0;
+  for (const g of roadGrid(hub).get(Math.floor(x / GRID) + ',' + Math.floor(z / GRID)) || []) {
+    const dx = g.bx - g.ax, dz = g.bz - g.az, L2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((x - g.ax) * dx + (z - g.az) * dz) / L2)), px = g.ax + t * dx, pz = g.az + t * dz, dd = Math.hypot(x - px, z - pz), gap = dd - g.w / 2;
+    if (gap < best) { best = gap; nx = dd > 1e-6 ? (x - px) / dd : -dz / Math.sqrt(L2); nz = dd > 1e-6 ? (z - pz) / dd : dx / Math.sqrt(L2); }
+  }
+  return { g: best, nx, nz };
+}
+const DOOR_GAP = 1.4;   // a door never stands closer than this to a road edge, so nobody stands in the middle of the street
+function offRoad(hub, pt) {
+  let q = { x: pt.x, z: pt.z };
+  for (let i = 0; i < 6; i++) { const r = roadGap(hub, q.x, q.z); if (r.g >= DOOR_GAP) break; q = { x: q.x + r.nx * (DOOR_GAP - r.g + 0.05), z: q.z + r.nz * (DOOR_GAP - r.g + 0.05) }; }
+  return q;
+}
 function rectBeside(hub, road, seg, side, w, d, gap) {
   const [ax, az] = road.p[seg], [bx, bz] = road.p[seg + 1];
   const len = Math.hypot(bx - ax, bz - az); if (len < w + 4) return null;
@@ -124,7 +158,7 @@ function rectBeside(hub, road, seg, side, w, d, gap) {
   const t = 2 + (len - 4) * 0.5;
   const off = road.w / 2 + 2.5 + d / 2;
   const cx = ax + ux * t + nx * off, cz = az + uz * t + nz * off;
-  for (let a = -w / 2; a <= w / 2; a += 2) for (let b = -d / 2 - gap; b <= d / 2; b += 2) if (hub.blocked(cx + ux * a + nx * b, cz + uz * a + nz * b)) return null;
+  for (let a = -w / 2; a <= w / 2; a += 2) for (let b = -d / 2 - gap; b <= d / 2; b += 2) { const px = cx + ux * a + nx * b, pz = cz + uz * a + nz * b; if (hub.blocked(px, pz) || roadGap(hub, px, pz).g < 1) return null; }
   const door = { x: cx - nx * (d / 2 + 1.2), z: cz - nz * (d / 2 + 1.2) };
   // the road side is the side we offset away from, so the door is on the near edge
   return { x: cx, z: cz, ux, uz, door, f: Math.abs(nz) > Math.abs(nx) ? (nz > 0 ? 'n' : 's') : (nx > 0 ? 'w' : 'e') };
@@ -314,13 +348,13 @@ export function layoutFor(city, seed = 1) {
   lotSlots.sort((a, b) => a.x - b.x || a.z - b.z);
   const lotPick = [];
   for (const q of lotSlots) { if (lotPick.length >= 24) break; if (lotPick.some((p) => Math.hypot(p.x - q.x, p.z - q.z) < 90) || near(q.door.x, q.door.z, 20)) continue; lotPick.push(q); }
-  lotPick.forEach((q, id) => { lots.push({ id, x: round(q.x), z: round(q.z), w: LOT_W, d: LOT_D, f: q.f, door: { x: round(q.door.x), z: round(q.door.z) }, price: Math.round((100000 + Math.max(0, 1500 - q.d) * 140 + r() * 40000) / 10000) * 10000 }); taken.push(q.door); });
+  lotPick.forEach((q, id) => { lots.push({ id, x: round(q.x), z: round(q.z), w: LOT_W, d: LOT_D, f: q.f, door: (() => { const o = offRoad(hub, q.door); return { x: round(o.x), z: round(o.z) }; })(), price: Math.round((100000 + Math.max(0, 1500 - q.d) * 140 + r() * 40000) / 10000) * 10000 }); taken.push(q.door); });
   const plots = [];
   for (let tries = 0; plots.length < 48 && tries < 400; tries++) {
     const ad = adopt(hub, 0, 0, { lo: 40, hi: 400, maxDist: 1500, taken, sep: 9, minEdge: 5 });
     if (!ad) break;
     if (lots.some((l) => Math.hypot(l.x - ad.b.cx, l.z - ad.b.cz) < 14)) { taken.push(ad.door); continue; }
-    plots.push({ id: plots.length, x: round(ad.b.cx), z: round(ad.b.cz), f: Math.cos(ad.ry) >= 0 ? 's' : 'n', ry: round(ad.ry), door: { x: round(ad.door.x), z: round(ad.door.z) } }); taken.push(ad.door);
+    plots.push({ id: plots.length, x: round(ad.b.cx), z: round(ad.b.cz), f: Math.cos(ad.ry) >= 0 ? 's' : 'n', ry: round(ad.ry), door: (() => { const o = offRoad(hub, ad.door); return { x: round(o.x), z: round(o.z) }; })() }); taken.push(ad.door);
   }
   for (let tries = 0; plots.length < 48 && tries < 80; tries++) {
     const spot = placeSpot(hub, 0, 0, 8, 7, { maxDist: 1500, taken, sep: 14 });
@@ -328,7 +362,7 @@ export function layoutFor(city, seed = 1) {
     const ry = spot.ry, sn = Math.sin(ry), cs = Math.cos(ry), lf = -(1.0 + 3.5);
     const cx = spot.door.x + sn * lf, cz = spot.door.z + cs * lf;
     if (lots.some((l) => Math.hypot(l.x - cx, l.z - cz) < 14)) { taken.push({ x: spot.door.x, z: spot.door.z }); continue; }
-    plots.push({ id: plots.length, x: round(cx), z: round(cz), f: Math.cos(ry) >= 0 ? 's' : 'n', ry: round(ry), door: { x: round(spot.door.x), z: round(spot.door.z) } }); taken.push(spot.door);
+    plots.push({ id: plots.length, x: round(cx), z: round(cz), f: Math.cos(ry) >= 0 ? 's' : 'n', ry: round(ry), door: (() => { const o = offRoad(hub, spot.door); return { x: round(o.x), z: round(o.z) }; })() }); taken.push(spot.door);
     buildings.push({ k: 'house', x: round(cx), z: round(cz), w: 8, d: 7, h: 3.8, f: Math.cos(ry) >= 0 ? 's' : 'n', ry: round(ry), plot: plots.length - 1 });
     addBox(cx, cz, ry, 8, 7);
   }
@@ -341,6 +375,124 @@ export function layoutFor(city, seed = 1) {
   return { stations, lots, trees: [], lights: [], bx: hub.half, bz: hub.half, cols: [], rows: [], roadsEW: [], roadsNS: [], buildings, plots, parks: [], tracks: [], doors, busStops, real: true, tile: hub.T, n: hub.n };
 }
 const round = (v) => Math.round(v * 100) / 100;
+
+
+// ---- Road routes for rides: a bus, taxi or your own driver follows the real roads, not a straight line through buildings. ----
+function roadGraph(hub) {
+  if (hub.rg) return hub.rg;
+  // 1. every road piece as a raw segment; remember which vertices are loose ends
+  const raw = [], ends = [];
+  for (let di = -1; di <= 0; di++) for (let dj = -1; dj <= 0; dj++) {
+    const t = hub.tileJson(Math.floor(hub.n / 2) + di, Math.floor(hub.n / 2) + dj); if (!t) continue;
+    for (const r of t.roads) {
+      if (r.w < 3 || r.p.length < 2) continue;   // bridges are roads too
+      const first = raw.length;
+      for (let q = 0; q + 1 < r.p.length; q++) raw.push({ ax: r.p[q][0], az: r.p[q][1], bx: r.p[q + 1][0], bz: r.p[q + 1][1], cuts: [], br: Boolean(r.b) });
+      ends.push({ x: r.p[0][0], z: r.p[0][1], seg: first }, { x: r.p[r.p.length - 1][0], z: r.p[r.p.length - 1][1], seg: raw.length - 1 });
+    }
+  }
+  // 2. a road that stops just short of (or at the middle of) another road is joined to it: split the other road there
+  const C0 = 24, cells0 = new Map();
+  raw.forEach((sg, si) => { const steps = Math.max(1, Math.ceil(Math.hypot(sg.bx - sg.ax, sg.bz - sg.az) / (C0 / 2))), seen = new Set(); for (let k = 0; k <= steps; k++) for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) { const key = (Math.floor((sg.ax + (sg.bx - sg.ax) * k / steps) / C0) + ox) + ',' + (Math.floor((sg.az + (sg.bz - sg.az) * k / steps) / C0) + oz); if (seen.has(key)) continue; seen.add(key); let l = cells0.get(key); if (!l) cells0.set(key, (l = [])); l.push(si); } });
+  // two roads that cross at street level meet there, even when the map has no shared point
+  raw.forEach((sg, si) => {
+    if (sg.br) return;
+    const seenS = new Set();
+    
+    const steps = Math.max(1, Math.ceil(Math.hypot(sg.bx - sg.ax, sg.bz - sg.az) / (C0 / 2)));
+    for (let k = 0; k <= steps; k++) for (const sj of cells0.get(Math.floor((sg.ax + (sg.bx - sg.ax) * k / steps) / C0) + ',' + Math.floor((sg.az + (sg.bz - sg.az) * k / steps) / C0)) || []) {
+      if (sj <= si || seenS.has(sj) || raw[sj].br) continue; seenS.add(sj);
+      const o = raw[sj], d1x = sg.bx - sg.ax, d1z = sg.bz - sg.az, d2x = o.bx - o.ax, d2z = o.bz - o.az, den = d1x * d2z - d1z * d2x;
+      if (Math.abs(den) < 1e-9) continue;
+      const t = ((o.ax - sg.ax) * d2z - (o.az - sg.az) * d2x) / den, u = ((o.ax - sg.ax) * d1z - (o.az - sg.az) * d1x) / den;
+      if (t > 0.001 && t < 0.999 && u > 0.001 && u < 0.999) { const x = sg.ax + d1x * t, z = sg.az + d1z * t; sg.cuts.push({ t, x, z }); o.cuts.push({ t: u, x, z }); }
+    }
+  });
+  const links = [];
+  for (const e of ends) {
+    let best = null;
+    for (const si of cells0.get(Math.floor(e.x / C0) + ',' + Math.floor(e.z / C0)) || []) {
+      if (si === e.seg) continue;
+      const sg = raw[si], dx = sg.bx - sg.ax, dz = sg.bz - sg.az, L2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((e.x - sg.ax) * dx + (e.z - sg.az) * dz) / L2)), px = sg.ax + dx * t, pz = sg.az + dz * t, d = Math.hypot(e.x - px, e.z - pz);
+      if (d <= 30 && (!best || d < best.d)) best = { d, si, t, px, pz };
+    }
+    if (best && best.d > 0.4) { if (best.t > 0.02 && best.t < 0.98) raw[best.si].cuts.push({ t: best.t, x: best.px, z: best.pz }); links.push({ x: e.x, z: e.z, tx: best.px, tz: best.pz }); }
+  }
+  // 3. build the graph (vertices within 1.5 m are one point)
+  const ids = new Map(), X = [], Z = [], segs = [];
+  const nid = (x, z) => { const cx = Math.round(x / 1.5), cz = Math.round(z / 1.5); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const v = ids.get((cx + i) + ',' + (cz + j)); if (v !== undefined && Math.hypot(X[v] - x, Z[v] - z) <= 1.5) return v; } const v = X.length; ids.set(cx + ',' + cz, v); X.push(x); Z.push(z); return v; };
+  for (const sg of raw) {
+    const pts = [{ t: 0, x: sg.ax, z: sg.az }, ...sg.cuts.sort((p, q) => p.t - q.t), { t: 1, x: sg.bx, z: sg.bz }];
+    for (let i = 0; i + 1 < pts.length; i++) { const a = nid(pts[i].x, pts[i].z), b = nid(pts[i + 1].x, pts[i + 1].z); if (a !== b) segs.push([a, b]); }
+  }
+  for (const l of links) { const a = nid(l.x, l.z), b = nid(l.tx, l.tz); if (a !== b) segs.push([a, b]); }
+  // 4. pieces of road that nearly touch (a missing junction in the map, within 45 m) are joined; then keep the biggest connected piece
+  const par = X.map((_, i) => i), find = (i) => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
+  for (const [a, b] of segs) par[find(a)] = find(b);
+  for (let pass = 0; pass < 4; pass++) {
+    const ng = new Map(), NC = 45;
+    X.forEach((x, i) => { const k = Math.floor(x / NC) + ',' + Math.floor(Z[i] / NC); let l = ng.get(k); if (!l) ng.set(k, (l = [])); l.push(i); });
+    const bestPair = new Map();
+    X.forEach((x, i) => { const ci = Math.floor(x / NC), cj = Math.floor(Z[i] / NC); for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const j of ng.get((ci + a) + ',' + (cj + b)) || []) {
+      const fi = find(i), fj = find(j); if (fi >= fj && fi === fj) continue; if (fi === fj) continue; const d = Math.hypot(X[i] - X[j], Z[i] - Z[j]); if (d > NC) continue;
+      const key = Math.min(fi, fj) + '_' + Math.max(fi, fj), cur = bestPair.get(key); if (!cur || d < cur.d) bestPair.set(key, { d, i, j });
+    } });
+    if (!bestPair.size) break;
+    for (const { i, j } of bestPair.values()) { segs.push([i, j]); par[find(i)] = find(j); }
+  }
+  const size = new Map(); for (const [a] of segs) size.set(find(a), (size.get(find(a)) || 0) + 1);
+  let main = -1, best = 0; for (const [k, n] of size) if (n > best) { best = n; main = k; }
+  const keep = segs.filter(([a]) => find(a) === main);
+  const adj = X.map(() => []);
+  for (const [a, b] of keep) { const w = Math.hypot(X[a] - X[b], Z[a] - Z[b]); adj[a].push([b, w]); adj[b].push([a, w]); }
+  const cells = new Map(), C = 48;
+  keep.forEach(([a, b], si) => {
+    const steps = Math.max(1, Math.ceil(Math.hypot(X[b] - X[a], Z[b] - Z[a]) / (C / 2))), seen = new Set();
+    for (let k = 0; k <= steps; k++) { const key = Math.floor((X[a] + (X[b] - X[a]) * k / steps) / C) + ',' + Math.floor((Z[a] + (Z[b] - Z[a]) * k / steps) / C); if (seen.has(key)) continue; seen.add(key); let l = cells.get(key); if (!l) cells.set(key, (l = [])); l.push(si); }
+  });
+  hub.rg = { X, Z, adj, keep, cells, C, comps: size.size, main: best, sizes: [...size.values()].sort((a, b) => b - a) };
+  return hub.rg;
+}
+function nearOnRoad(g, x, z, maxD = 140) {
+  const cx = Math.floor(x / g.C), cz = Math.floor(z / g.C); let best = null;
+  for (let ring = 0; ring <= Math.ceil(maxD / g.C) + 1; ring++) {
+    for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) {
+      if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
+      for (const si of g.cells.get((cx + i) + ',' + (cz + j)) || []) {
+        const [a, b] = g.keep[si], ax = g.X[a], az = g.Z[a], dx = g.X[b] - ax, dz = g.Z[b] - az, L2 = dx * dx + dz * dz || 1;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2)), px = ax + dx * t, pz = az + dz * t, d = Math.hypot(x - px, z - pz);
+        if (!best || d < best.d) best = { d, x: px, z: pz, a, b };
+      }
+    }
+    if (best && best.d <= ring * g.C) break;
+  }
+  return best && best.d <= maxD ? best : null;
+}
+// Route along real roads from one point to another. Returns { points, total, start, end } or null (the caller then goes straight).
+export function roadRoute(city, from, to) {
+  const hub = load(city); if (!hub) return null;
+  const g = roadGraph(hub), A = nearOnRoad(g, from.x, from.z), B = nearOnRoad(g, to.x, to.z);
+  if (!A || !B) return null;
+  const n = g.X.length, dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), done = new Uint8Array(n);
+  const heap = [];   // [d, node] binary min-heap
+  const push = (d, v) => { heap.push([d, v]); let i = heap.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { let l = 2 * i + 1, r = l + 1, m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+  for (const v of [A.a, A.b]) { dist[v] = Math.hypot(A.x - g.X[v], A.z - g.Z[v]); push(dist[v], v); }
+  const goal = new Map([[B.a, Math.hypot(B.x - g.X[B.a], B.z - g.Z[B.a])], [B.b, Math.hypot(B.x - g.X[B.b], B.z - g.Z[B.b])]]);
+  let bestEnd = -1, bestTot = Infinity;
+  while (heap.length) {
+    const [d, v] = pop(); if (done[v]) continue; done[v] = 1;
+    if (d >= bestTot) break;
+    if (goal.has(v) && d + goal.get(v) < bestTot) { bestTot = d + goal.get(v); bestEnd = v; }
+    for (const [u, w] of g.adj[v]) if (d + w < dist[u]) { dist[u] = d + w; prev[u] = v; push(dist[u], u); }
+  }
+  if (bestEnd < 0) return null;
+  const chain = []; for (let v = bestEnd; v >= 0; v = prev[v]) chain.unshift({ x: g.X[v], z: g.Z[v] });
+  const pts = [{ x: from.x, z: from.z }, { x: A.x, z: A.z }, ...chain, { x: B.x, z: B.z }, { x: to.x, z: to.z }].filter((p, i, arr) => !i || Math.hypot(p.x - arr[i - 1].x, p.z - arr[i - 1].z) > 0.05);
+  let total = 0; for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+  return { points: pts, total: Math.max(1, total), start: { x: from.x, z: from.z }, end: { x: to.x, z: to.z } };
+}
 
 // What the Map screen draws for a real city: the main roads and the water inside the middle 2.4 km, where all the places stand.
 export function planOf(city) {

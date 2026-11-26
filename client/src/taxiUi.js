@@ -1,5 +1,6 @@
 // Adulthood: the Taxi Driver career. A phone app: go on duty in your own car, accept a request, follow the glowing pillar to the passenger and then to the drop-off.
 // The server picks the places, runs the clock and pays; this file shows the app, the request pill and the pillar.
+import { careerCard } from './careerUi.js';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const naira = (n) => '₦' + Math.round(n).toLocaleString('en-NG');
 const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -36,7 +37,7 @@ export function initTaxi(socket, getStreet) {
       pill.append(el('div', '', `🚕 ${j.stage === 'pickup' ? 'Pick up ' + j.name + ' at' : 'Take ' + j.name + ' to'} ${t.name} · ${clock(left(j.secondsLeft))} · ${naira(j.fare)}`));
     } else {
       const r = d.request;
-      pill.append(el('div', '', `🚕 ${r.pick} → ${r.drop} · about ${r.ride} m · ${naira(r.fare)} · ${left(r.secondsLeft)}s`));
+      pill.append(el('div', '', `🚕 ${r.kind === 'vip' ? '⭐ VIP · ' : r.kind === 'long' ? 'Long ride · ' : ''}${r.pick} → ${r.drop} · about ${r.ride} m · ${naira(r.fare)} · ${left(r.secondsLeft)}s`));
       const row = el('div', 'txBtns'), a = el('button', '', 'Accept'), x = el('button', 'alt', 'Decline');
       a.addEventListener('click', () => socket.emit('taxiAccept')); x.addEventListener('click', () => socket.emit('taxiDecline'));
       row.append(a, x); pill.append(row);
@@ -55,7 +56,7 @@ export function initTaxi(socket, getStreet) {
     const lv = el('div', 'txRow');
     lv.append(el('div', 'txTop', `Taxi level ${d.level}`), el('div', 'txSub', `${d.fares} fares · earned ${naira(d.earned)} · rating ${d.rating ? d.rating + ' ★' : 'none yet'} · +${(d.level - 1) * 5}% fares`));
     if (d.next) { const b = el('div', 'txBar'), i = el('i'); i.style.width = Math.min(100, ((d.fares % 6) / 6) * 100) + '%'; b.append(i); lv.append(b, el('div', 'txSub', `${d.next - d.fares} more fares to level ${d.level + 1}`)); }
-    body.append(lv);
+    body.append(lv, careerCard(d.career, d.kinds.filter((k) => !k.open).map((k) => ({ icon: k.vip ? '⭐' : '🛣️', title: k.title + ' fares', need: k.vip && d.career.tier >= 2 ? 'a Classic or better car' : k.need }))));
     const duty = el('div', 'txRow');
     duty.append(el('div', 'txTop', d.on ? '🟢 You are on duty' : '⚪ Off duty'));
     if (!d.hasCar) duty.append(el('div', 'txSub', 'You need your own car to drive a taxi. Kanis Motors sells them.'));

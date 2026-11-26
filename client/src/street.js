@@ -1017,7 +1017,7 @@ export function createCity(info) {
       return best;
     },
     // Places to sit outdoors: two seats on every bus-stop bench (the bench faces the road: +z).
-    seats() { const out = []; for (const s of city.busStops) { out.push({ x: s.x - 0.6, z: s.z, f: 0 }, { x: s.x + 0.6, z: s.z, f: 0 }); } return out; },
+    seats(x, z) { const out = []; for (const s of city.busStops || []) { out.push({ x: s.x - 0.6, z: s.z, f: 0 }, { x: s.x + 0.6, z: s.z, f: 0 }); } if (realTiles && Number.isFinite(x)) out.push(...realTiles.seats(x, z)); return out; },
     setViewer(x, z) { viewerX = x; viewerZ = z; },
     update(dt) {
       if (realTiles) realTiles.update(viewerX, viewerZ);

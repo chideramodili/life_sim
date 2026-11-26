@@ -79,6 +79,8 @@ export function dropAra(group) {
 // The 3D character is about as tall as the real thing, so beside our furniture it looked huge. While sitting or lying it is drawn a little smaller and
 // raised or lowered so it rests on the seat or the bed. Its sit pose has the hips 0.5 m up and its lie pose is flat at floor level.
 const SIT_HIP = 0.5, SMALL = 0.9;
+const LIE_SHIFT = 0.4, SIT_SHIFT = 0.42;   // the sit clip puts the hips behind the character's origin: move him forward so he sits ON the seat, not behind it
+const CAR_SMALL = 0.72, CAR_SEAT_Y = 0.42;   // behind the wheel the character is smaller and sits lower so he fits inside the car
 function pick(speed, sitting, lying, working) {
   if (lying) return 'sleep';
   if (sitting === 'car') return 'drive_car';
@@ -102,7 +104,7 @@ function hideClassic(U) {
   for (const m of U.dress || []) m.visible = false;
   for (const o of U.legacy || []) o.visible = false;
 }
-export function animateAra(group, dt, speed, heading, working, sitting, lying, surf) {
+export function animateAra(group, dt, speed, heading, working, sitting, lying, surf, atHome) {
   const U = group.userData, A = U.ara;
   if (!A) { if ((U.araWant || U.araPending) && !U.araFail) hideClassic(U); return false; }   // the 3D character is still loading: show nothing rather than the old body
   hideClassic(U);
@@ -117,10 +119,14 @@ export function animateAra(group, dt, speed, heading, working, sitting, lying, s
   }
   if (A.action) A.action.timeScale = want === 'run' ? Math.max(0.7, Math.min(1.4, speed / 4.5)) : want === 'walk' ? Math.max(0.6, Math.min(1.4, speed / 1.4)) : 1;
   A.mixer.update(dt); A.ch.update(dt);
-  const k = Math.min(1, dt * 8), sc = (rest ? SMALL : 1) * A.base;
-  const y = rest === 'lie' ? (surf && surf.lie ? surf.lie : 0.7) : rest === 'sit' ? (surf && surf.sit ? surf.sit : SIT_HIP * SMALL) - SIT_HIP * SMALL : 0;
+  const k = Math.min(1, dt * 8), sc = (sitting === 'car' ? CAR_SMALL : rest ? SMALL : 1) * A.base;
+  const y = rest === 'lie' ? (surf && surf.lie ? surf.lie : 0.7) : rest === 'sit' ? (surf && surf.sit ? surf.sit : SIT_HIP * SMALL) - SIT_HIP * SMALL : sitting === 'car' ? CAR_SEAT_Y + ((U.seat && U.seat.y) || 0) - SIT_HIP * CAR_SMALL : 0;
   const S = A.ch.scene;
   S.position.y += (y - S.position.y) * k;
+  // On your own bed the body lies along the bed and a little towards the feet, so the head rests on the pillow and not past the headboard or the wall.
+  const sh = rest === 'lie' ? (atHome ? LIE_SHIFT : 0) : rest === 'sit' ? SIT_SHIFT : (sitting === 'car' && U.seat && U.seat.rear) ? U.seat.z : 0;   // a passenger in the back sits behind the driver
+  const lx = Math.sin(A.rot) * sh, lz = Math.cos(A.rot) * sh;
+  S.position.x += (lx - S.position.x) * k; S.position.z += (lz - S.position.z) * k;
   S.scale.setScalar(S.scale.x + (sc - S.scale.x) * k);
   let to = typeof heading === 'number' ? heading : 0;
   if ((sitting === true || lying) && U.sitFace != null) to = U.sitFace;

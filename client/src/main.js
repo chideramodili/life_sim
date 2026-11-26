@@ -47,14 +47,14 @@ import { createCabin, makeWorldBus } from './cabin.js';
 import { initBank } from './bankUi.js';
 import { initHome } from './homeUi.js';
 import { initFashion } from './fashionUi.js';
-import { setPicGender } from './shopPics.js';
-import { makeVehicle, loadCar, carReady, carClone, spinWheels, driverSeat } from './vehicles.js';
-import { dressAvatar } from './outfit.js';
+import { makeVehicle, loadCar, carReady, carClone, spinWheels, driverSeat, makeDriverFigure, driverFigureSpot } from './vehicles.js';
 import { initPhoto } from './photo.js';
 import { createCity } from './street.js';
 import { createInterior } from './interior.js';
 import { initFriends } from './friendsUi.js';
 import { initCrime } from './crimeUi.js';
+import { initPvp } from './pvpUi.js';
+import { initPursuit } from './pursuitUi.js';
 import { initVisit } from './visitUi.js';
 import { initControls } from './controls.js';
 import { createCarPanel } from './carPanel.js';
@@ -148,10 +148,11 @@ $('app').appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const furniture = createFurniture(scene);
 const interior = createInterior(scene);
-let fashionCat = null;
-const fashionUi = initFashion(socket, { onCatalog: (c) => { fashionCat = c; for (const a of avatars.values()) a.group.userData.lookKey = null; } });
+const fashionUi = initFashion(socket, { getAra: () => araParams(myId) });
 const friendsUi = initFriends(socket);
 initCrime(socket);
+initPursuit(socket);
+initPvp(socket, { getAvatars: () => avatars, getMyId: () => myId, getRoom: () => currentRoom });
 initVisit(socket);
 let ownHome = null, visitData = null, friendHomes = [];
 const homeUi = initHome(socket, { onData: (h) => { ownHome = h; if (currentRoom !== 'friendhome') furniture.set(h); }, onSelect: (uid) => furniture.select(uid) });
@@ -527,13 +528,12 @@ socket.on('state', ({ room, players, cars, lvl, cops, ph }) => {
     a.lv = p.lv === -1 ? -1 : p.lv ? 1 : 0;
     a.target.set(p.x, roomInfoNow && roomInfoNow.house ? heightAt(roomInfoNow.house, a.lv, p.x, p.z) : 0, p.z);
     const v2 = p.v2 ? decodeLook2(p.v2) : null;
-    if (p.id === myId && v2) { myLook = v2; setPicGender(v2.g); }
+    if (p.id === myId && v2) myLook = v2;
     { const bd = p.b ? 'woman' : 'man'; const gm = a.group.userData.model; if (gm && (gm.body !== bd || (v2 && (!gm.p2 || gm.p2.g !== v2.g)) || (!v2 && gm.p2))) attachModel(a.group, bd, v2); }
     applyLook(a.group, v2 ? { v2 } : { eyes: p.e || 'brown', skin: p.s || 0, hair: p.h || 'brown', style: p.y || 'original', face: p.f });
     a.group.userData.baseColor = p.color;
     syncAra(a.group, p.id, p.ar);
     setVip(a.group, p.vp || 0);
-    dressAvatar(a.group, p.look, fashionCat);
     a.working = Boolean(p.work);
     a.group.userData.work = typeof p.work === 'string' ? { style: p.work, face: p.wf != null ? p.wf : null } : null;
     a.sit = Boolean(p.sit);
@@ -550,6 +550,13 @@ socket.on('state', ({ room, players, cars, lvl, cops, ph }) => {
         a.veh.rotation.y = p.ry || 0;
         scene.add(a.veh);
       }
+      // A hired driver: a figure at the wheel, and you ride in the back.
+      if ((p.dv || null) !== (a.drvLook || null) || (p.dv && a.veh && a.drvFig && a.drvFig.parent !== a.veh)) {
+        if (a.drvFig && a.drvFig.parent) a.drvFig.parent.remove(a.drvFig);
+        a.drvFig = null; a.drvLook = p.dv || null;
+        if (p.dv && a.veh) { a.drvFig = makeDriverFigure(p.dv); const st = driverFigureSpot(p.rm); a.drvFig.position.set(st.x, st.y, st.z); a.veh.add(a.drvFig); }
+      }
+      a.rear = Boolean(p.dv);
       a.ry = p.ry || 0;
       a.group.visible = p.ride === 'bike' || (p.ride === 'car' && Boolean(p.rm) && !(p.id === myId && (seatView || fpv)));   // you see the rider on a motorbike and the driver of an own car; in a bus or taxi you are inside
     } else if (a.veh) {
@@ -751,7 +758,7 @@ $('hudMore').addEventListener('click', () => {
   $('hudMore').textContent = compact ? 'More ▾' : 'Less ▴';
 });
 // Opening a panel on a phone tucks the info panel away, so nothing stacks on top of anything.
-for (const id of ['mapBtn', 'chatBtn', 'lookBtn', 'billsBtn', 'skillsBtn', 'jobsBtn', 'peopleBtn', 'carsBtn', 'phoneBtn', 'laptopBtn', 'bankBtn', 'storeBtn', 'decoBtn', 'boutiqueBtn', 'wardrobeBtn', 'friendsBtn']) {
+for (const id of ['mapBtn', 'chatBtn', 'lookBtn', 'billsBtn', 'skillsBtn', 'jobsBtn', 'peopleBtn', 'carsBtn', 'phoneBtn', 'laptopBtn', 'bankBtn', 'storeBtn', 'decoBtn', 'boutiqueBtn', 'friendsBtn']) {
   $(id).addEventListener('click', () => {
     if (window.matchMedia('(max-width: 600px)').matches) {
       hudEl.classList.add('compact');
@@ -1272,7 +1279,7 @@ $('sitBtn').addEventListener('click', () => {
   const a = avatars.get(myId);
   if (!a) return;
   if (a.sit) { socket.emit('sit'); return; }
-  const spots = currentRoom === 'home' || currentRoom === 'friendhome' ? furniture.seats() : currentRoom === 'street' && street && street.seats ? street.seats() : interior.seats();
+  const spots = currentRoom === 'home' || currentRoom === 'friendhome' ? furniture.seats() : currentRoom === 'street' && street && street.seats ? street.seats(a.group.position.x, a.group.position.z) : interior.seats();
   let best = null, bd = 6;
   for (const s of spots) { const d = Math.hypot(s.x - a.group.position.x, s.z - a.group.position.z); if (d < bd) { bd = d; best = s; } }
   if (!best) { notice('There is no chair nearby to sit on.'); return; }
@@ -1619,9 +1626,9 @@ renderer.setAnimationLoop(() => {
       } else a.group.userData.sitDesk = null;
       const onBike = a.veh && a.vehKind === 'bike';
       const inCar = a.veh && a.vehKind === 'car' && a.vehModel;
-      if (inCar) a.group.userData.seat = driverSeat(a.vehModel);
+      if (inCar) a.group.userData.seat = a.rear ? { x: 0.0, z: -0.8, y: 0, rear: true } : driverSeat(a.vehModel);
       animateModel(a.group, dt, a.speed, onBike || inCar ? a.ry : a.heading, a.working && !onBike && !inCar, tnow, onBike ? 'bike' : inCar ? 'car' : a.sit && !a.veh, onBike || inCar ? 0 : a.exercise || 0);
-      animateAra(a.group, dt, a.speed, onBike || inCar ? a.ry : a.heading, a.working && !onBike && !inCar, onBike ? false : inCar ? 'car' : a.sit && !a.veh, a.lying || (!a.sit && (a.exercise === 9 || a.exercise === 10)), currentRoom === 'home' || currentRoom === 'friendhome' ? furniture.surfaceAt(a.group.position.x, a.group.position.z) : null);
+      animateAra(a.group, dt, a.speed, onBike || inCar ? a.ry : a.heading, a.working && !onBike && !inCar, onBike ? false : inCar ? 'car' : a.sit && !a.veh, a.lying || (!a.sit && (a.exercise === 9 || a.exercise === 10)), currentRoom === 'home' || currentRoom === 'friendhome' ? furniture.surfaceAt(a.group.position.x, a.group.position.z) : null, currentRoom === 'home' || currentRoom === 'friendhome');
     }
     if (a.veh) {
       { const dx = a.group.position.x - a.veh.position.x, dz = a.group.position.z - a.veh.position.z; const dd = Math.hypot(dx, dz); if (dd > 0.001 && dd < 5) spinWheels(a.veh, dd * (dx * Math.sin(a.veh.rotation.y) + dz * Math.cos(a.veh.rotation.y) >= 0 ? 1 : -1)); }

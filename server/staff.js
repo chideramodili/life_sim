@@ -7,6 +7,8 @@ export const STAFF = {
 export const STAFF_IDS = Object.keys(STAFF);
 export const WAGE_EVERY_MS = 60 * 60 * 1000;   // a wage is paid for every real hour you are online with them hired
 export const HOME_SLOWDOWN = 0.5;               // cleaner and cook halve that need's drop at home
+export const DRIVER_LOOKS = [{ id: 'chauffeur', label: 'Chauffeur', text: 'Black suit and cap' }, { id: 'casual', label: 'Easy going', text: 'Bright shirt and jeans' }, { id: 'racer', label: 'Racer', text: 'Red jacket and helmet' }];
+export const lookOk = (id) => DRIVER_LOOKS.some((l) => l.id === id);
 export const DRIVER_ENERGY = 8;                 // Energy gained on each car trip with a driver
 
 // What is saved: { driver: { acc: ms online since the last wage }, ... } for the staff you have hired.
@@ -14,7 +16,7 @@ export function parseStaff(json) {
   const out = {};
   try {
     const o = json ? JSON.parse(json) : {};
-    for (const id of STAFF_IDS) if (o && typeof o[id] === 'object' && o[id]) out[id] = { acc: Math.max(0, Math.min(WAGE_EVERY_MS, Number(o[id].acc) || 0)) };
+    for (const id of STAFF_IDS) if (o && typeof o[id] === 'object' && o[id]) { out[id] = { acc: Math.max(0, Math.min(WAGE_EVERY_MS, Number(o[id].acc) || 0)) }; if (id === 'driver') out[id].look = lookOk(o[id].look) ? o[id].look : 'chauffeur'; }
   } catch { /* nobody hired */ }
   return out;
 }
@@ -28,6 +30,7 @@ export function staffInfo(staff, cash, hasCar) {
       return {
         id, label: s.label, icon: s.icon, text: s.text, fee: s.fee, wage: s.wage, hired,
         minsToWage: hired ? Math.max(1, Math.ceil((WAGE_EVERY_MS - staff[id].acc) / 60000)) : null,
+        look: id === 'driver' && hired ? (staff[id].look || 'chauffeur') : null, looks: id === 'driver' ? DRIVER_LOOKS : null,
         locked: id === 'driver' && !hasCar ? 'You need a car first. Buy one at the car dealer.' : null,
       };
     }),
@@ -40,7 +43,7 @@ export function hire(staff, cash, id, hasCar) {
   if (Object.hasOwn(staff, id)) return { ok: false, why: `You already have a ${STAFF[id].label.toLowerCase()}.` };
   if (id === 'driver' && !hasCar) return { ok: false, why: 'You need a car before you can hire a driver.' };
   if (cash < STAFF[id].fee) return { ok: false, why: `The hiring fee is ₦${STAFF[id].fee.toLocaleString('en-NG')}. You do not have enough cash.` };
-  staff[id] = { acc: 0 };
+  staff[id] = id === 'driver' ? { acc: 0, look: 'chauffeur' } : { acc: 0 };
   return { ok: true, cost: STAFF[id].fee };
 }
 export function fire(staff, id) {
